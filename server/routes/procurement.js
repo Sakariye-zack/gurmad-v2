@@ -1,5 +1,6 @@
 const express = require('express');
 const { pool, logAudit } = require('../db');
+const { resolveScopedZoneId, NO_ZONE } = require('../lib/zoneScope');
 const { authenticateToken, requireRole } = require('../middleware/auth');
 const {
   calculatePOLineTotal, calculatePOTotal, calculateReceivedQuantity,
@@ -27,11 +28,11 @@ function parseStrictId(raw) {
   return parseInt(raw, 10);
 }
 
+// Shared fail-closed zone scope (lib/zoneScope.js): null = company-wide,
+// a zone id, or NO_ZONE (-1) for a scoped role with no resolvable zone —
+// which matches no row and fails every zone check.
 async function resolveUserZoneId(user) {
-  if (!ZONE_SCOPED_ROLES.includes((user.role || '').toLowerCase())) return null;
-  if (!user.zone) return null;
-  const r = await pool.query('SELECT id FROM zones WHERE name = $1', [user.zone]);
-  return r.rows[0]?.id ?? null;
+  return resolveScopedZoneId(user, { scopedRoles: ZONE_SCOPED_ROLES });
 }
 
 async function generateRequestNumber(client) {
@@ -186,7 +187,7 @@ router.post('/requests', authenticateToken, requireRole(...SUBMIT_ROLES), async 
       // Non-admin zone is ALWAYS server-resolved — any client-supplied
       // zone_id is never read for this branch at all.
       targetZoneId = await resolveUserZoneId(req.user);
-      if (targetZoneId === null) { await client.query('ROLLBACK'); return res.status(403).json({ error: { message: 'Your account has no resolvable zone.', code: 'FORBIDDEN' } }); }
+      if (targetZoneId === null || targetZoneId === NO_ZONE) { await client.query('ROLLBACK'); return res.status(403).json({ error: { message: 'Your account has no resolvable zone.', code: 'FORBIDDEN' } }); }
     }
 
     const requestNumber = await generateRequestNumber(client);

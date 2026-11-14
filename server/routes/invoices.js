@@ -1,5 +1,6 @@
 const express = require('express');
 const { pool, logAudit } = require('../db');
+const { resolveScopedZoneId } = require('../lib/zoneScope');
 const { authenticateToken, requireRole } = require('../middleware/auth');
 const { getInvoiceBalance, getInvoiceBalancesBulk } = require('../lib/financialCalculations');
 const { zaadStateFor } = require('../lib/zaadAttempts');
@@ -41,11 +42,11 @@ const CUSTOMER_PATH_JOINS = `LEFT JOIN zones cz ON cz.id = customers.zone_id
        LEFT JOIN group_zones cgz ON cgz.id = cr.group_zone_id`;
 const CUSTOMER_PATH_SQL = `NULLIF(concat_ws(' › ', NULLIF(COALESCE(cg.name, cg.code), ''), NULLIF(cz.name, ''), NULLIF(COALESCE(cgz.name, cgz.code), ''), NULLIF(COALESCE(cr.name, cr.code), '')), '')`;
 
+// Shared fail-closed zone scope (lib/zoneScope.js): null = company-wide,
+// a zone id, or NO_ZONE (-1) for a scoped role with no resolvable zone —
+// which matches no row and fails every zone check.
 async function resolveUserZoneId(user) {
-  if (!ZONE_SCOPED_ROLES.includes((user.role || '').toLowerCase())) return null;
-  if (!user.zone) return null;
-  const r = await pool.query('SELECT id FROM zones WHERE name = $1', [user.zone]);
-  return r.rows[0]?.id ?? null;
+  return resolveScopedZoneId(user, { scopedRoles: ZONE_SCOPED_ROLES });
 }
 
 // ---- Auto-billing admin endpoints (registered before '/:id') ----

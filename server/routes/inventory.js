@@ -1,6 +1,7 @@
 const express = require('express');
 const crypto = require('crypto');
 const { pool, logAudit } = require('../db');
+const { resolveScopedZoneId, NO_ZONE } = require('../lib/zoneScope');
 const { authenticateToken, requireRole } = require('../middleware/auth');
 const { calculateStockBalance, calculateStoreStock, calculateItemStock, calculateLowStock } = require('../lib/inventoryCalculations');
 
@@ -18,11 +19,11 @@ function parseStrictId(raw) {
   return parseInt(raw, 10);
 }
 
+// Shared fail-closed zone scope (lib/zoneScope.js): null = company-wide,
+// a zone id, or NO_ZONE (-1) for a scoped role with no resolvable zone —
+// which matches no row and fails every zone check.
 async function resolveUserZoneId(user) {
-  if (!ZONE_SCOPED_ROLES.includes((user.role || '').toLowerCase())) return null;
-  if (!user.zone) return null;
-  const r = await pool.query('SELECT id FROM zones WHERE name = $1', [user.zone]);
-  return r.rows[0]?.id ?? null;
+  return resolveScopedZoneId(user, { scopedRoles: ZONE_SCOPED_ROLES });
 }
 
 async function loadStoreWithAccessCheck(user, storeId, client = pool) {
@@ -30,7 +31,7 @@ async function loadStoreWithAccessCheck(user, storeId, client = pool) {
   if (r.rows.length === 0) return { error: { status: 404, message: 'Store not found.', code: 'NOT_FOUND' } };
   const store = r.rows[0];
   const myZoneId = await resolveUserZoneId(user);
-  if (myZoneId !== null && store.zone_id !== null && store.zone_id !== myZoneId) {
+  if (myZoneId === NO_ZONE || (myZoneId !== null && store.zone_id !== null && store.zone_id !== myZoneId)) {
     return { error: { status: 403, message: 'You do not have access to this store.', code: 'FORBIDDEN' } };
   }
   // A Gudoomiye may act on a company-wide store (zone_id IS NULL) —
@@ -153,7 +154,7 @@ router.get('/stores', authenticateToken, requireRole(...VIEW_ROLES), async (req,
     // therefore hit Postgres's ambiguous-column-reference error and
     // returned a 500 for every caller, not just malicious input. All
     // three now explicitly qualify s. (inventory_stores).
-    if (myZoneId !== null) { params.push(myZoneId); filters.push(`(s.zone_id = $${params.length} OR s.zone_id IS NULL)`); }
+    if (myZoneId === NO_ZONE) filters.push('FALSE'); else if (myZoneId !== null) { params.push(myZoneId); filters.push(`(s.zone_id = $${params.length} OR s.zone_id IS NULL)`); }
     if (req.query.status) { params.push(req.query.status); filters.push(`s.status = $${params.length}`); }
     if (req.query.q) {
       const q = req.query.q.trim();
@@ -285,7 +286,7 @@ router.get('/movements', authenticateToken, requireRole(...VIEW_ROLES), async (r
     const myZoneId = await resolveUserZoneId(req.user);
     const params = [];
     const filters = [];
-    if (myZoneId !== null) { params.push(myZoneId); filters.push(`(s.zone_id = $${params.length} OR s.zone_id IS NULL)`); }
+    if (myZoneId === NO_ZONE) filters.push('FALSE'); else if (myZoneId !== null) { params.push(myZoneId); filters.push(`(s.zone_id = $${params.length} OR s.zone_id IS NULL)`); }
     if (req.query.item_id) { const v = parseStrictId(req.query.item_id); if (v === null) return res.status(400).json({ error: { message: 'Invalid item_id.', code: 'VALIDATION' } }); params.push(v); filters.push(`m.item_id = $${params.length}`); }
     if (req.query.store_id) { const v = parseStrictId(req.query.store_id); if (v === null) return res.status(400).json({ error: { message: 'Invalid store_id.', code: 'VALIDATION' } }); params.push(v); filters.push(`m.store_id = $${params.length}`); }
     if (req.query.movement_type && MOVEMENT_TYPES.includes(req.query.movement_type)) { params.push(req.query.movement_type); filters.push(`m.movement_type = $${params.length}`); }
@@ -377,7 +378,7 @@ router.post('/movements/receive', authenticateToken, requireRole(...OPERATE_ROLE
     const storeRes = await client.query('SELECT * FROM inventory_stores WHERE id = $1', [storeId]);
     if (storeRes.rows.length === 0) { await client.query('ROLLBACK'); return res.status(404).json({ error: { message: 'Store not found.', code: 'NOT_FOUND' } }); }
     const myZoneId = await resolveUserZoneId(req.user);
-    if (myZoneId !== null && storeRes.rows[0].zone_id !== null && storeRes.rows[0].zone_id !== myZoneId) { await client.query('ROLLBACK'); return res.status(403).json({ error: { message: 'You do not have access to this store.', code: 'FORBIDDEN' } }); }
+    if (myZoneId === NO_ZONE || (myZoneId !== null && storeRes.rows[0].zone_id !== null && storeRes.rows[0].zone_id !== myZoneId)) { await client.query('ROLLBACK'); return res.status(403).json({ error: { message: 'You do not have access to this store.', code: 'FORBIDDEN' } }); }
     if (storeRes.rows[0].status !== 'active') { await client.query('ROLLBACK'); return res.status(409).json({ error: { message: 'This store is inactive and cannot receive new stock.', code: 'CONFLICT' } }); }
     const itemCheck = await assertItemActiveForReceipt(client, itemId);
     if (!itemCheck.ok) { await client.query('ROLLBACK'); return res.status(itemCheck.status).json({ error: { message: itemCheck.message, code: itemCheck.code } }); }
@@ -476,7 +477,7 @@ router.post('/movements/return', authenticateToken, requireRole(...OPERATE_ROLES
     const storeRes = await client.query('SELECT * FROM inventory_stores WHERE id = $1', [storeId]);
     if (storeRes.rows.length === 0) { await client.query('ROLLBACK'); return res.status(404).json({ error: { message: 'Store not found.', code: 'NOT_FOUND' } }); }
     const myZoneId = await resolveUserZoneId(req.user);
-    if (myZoneId !== null && storeRes.rows[0].zone_id !== null && storeRes.rows[0].zone_id !== myZoneId) { await client.query('ROLLBACK'); return res.status(403).json({ error: { message: 'You do not have access to this store.', code: 'FORBIDDEN' } }); }
+    if (myZoneId === NO_ZONE || (myZoneId !== null && storeRes.rows[0].zone_id !== null && storeRes.rows[0].zone_id !== myZoneId)) { await client.query('ROLLBACK'); return res.status(403).json({ error: { message: 'You do not have access to this store.', code: 'FORBIDDEN' } }); }
     if (storeRes.rows[0].status !== 'active') { await client.query('ROLLBACK'); return res.status(409).json({ error: { message: 'This store is inactive and cannot receive a return.', code: 'CONFLICT' } }); }
     const itemCheck = await assertItemExists(client, itemId);
     if (!itemCheck.ok) { await client.query('ROLLBACK'); return res.status(itemCheck.status).json({ error: { message: itemCheck.message, code: itemCheck.code } }); }
@@ -712,7 +713,7 @@ router.get('/assets', authenticateToken, requireRole(...VIEW_ROLES), async (req,
     const myZoneId = await resolveUserZoneId(req.user);
     const params = [];
     const filters = [];
-    if (myZoneId !== null) { params.push(myZoneId); filters.push(`(a.zone_id = $${params.length} OR a.zone_id IS NULL)`); }
+    if (myZoneId === NO_ZONE) filters.push('FALSE'); else if (myZoneId !== null) { params.push(myZoneId); filters.push(`(a.zone_id = $${params.length} OR a.zone_id IS NULL)`); }
     if (req.query.status) { params.push(req.query.status); filters.push(`a.status = $${params.length}`); }
     if (req.query.q) {
       const q = req.query.q.trim();
@@ -734,7 +735,7 @@ async function loadAssetWithAccessCheck(user, assetId, client = pool) {
   if (r.rows.length === 0) return { error: { status: 404, message: 'Asset not found.', code: 'NOT_FOUND' } };
   const asset = r.rows[0];
   const myZoneId = await resolveUserZoneId(user);
-  if (myZoneId !== null && asset.zone_id !== null && asset.zone_id !== myZoneId) {
+  if (myZoneId === NO_ZONE || (myZoneId !== null && asset.zone_id !== null && asset.zone_id !== myZoneId)) {
     return { error: { status: 403, message: 'You do not have access to this asset.', code: 'FORBIDDEN' } };
   }
   return { asset };

@@ -1,5 +1,6 @@
 const express = require('express');
 const { pool, logAudit } = require('../db');
+const { resolveScopedZoneId, NO_ZONE } = require('../lib/zoneScope');
 const { authenticateToken, requireRole } = require('../middleware/auth');
 // Phase 1 HR & Payroll — the ONE permitted additive change to this
 // CLOSED/FROZEN file (GET /:id/effective-status only). No existing
@@ -49,11 +50,11 @@ function parseStrictId(raw) {
   return parseInt(raw, 10);
 }
 
+// Shared fail-closed zone scope (lib/zoneScope.js): null = company-wide,
+// a zone id, or NO_ZONE (-1) for a scoped role with no resolvable zone —
+// which matches no row and fails every zone check.
 async function resolveUserZoneId(user) {
-  if (!ZONE_SCOPED_ROLES.includes((user.role || '').toLowerCase())) return null;
-  if (!user.zone) return null;
-  const r = await pool.query('SELECT id FROM zones WHERE name = $1', [user.zone]);
-  return r.rows[0]?.id ?? null;
+  return resolveScopedZoneId(user, { scopedRoles: ZONE_SCOPED_ROLES });
 }
 
 function pickFields(row, fields) {
@@ -197,7 +198,8 @@ router.get('/', authenticateToken, requireRole(...VIEW_ROLES), async (req, res) 
     const myZoneId = await resolveUserZoneId(req.user);
     const where = [];
     const params = [];
-    if (myZoneId !== null) {
+    if (myZoneId === NO_ZONE) where.push('FALSE');
+    else if (myZoneId !== null) {
       // Module 3 regression correction, discovered during Module 4 (Trucks
       // had the identical pattern, found and fixed first): a strict
       // `zone_id = $1` silently hid every null-zone (company-wide/office)
@@ -293,7 +295,7 @@ router.get('/:id', authenticateToken, requireRole(...VIEW_ROLES), async (req, re
     if (result.rows.length === 0) return res.status(404).json({ error: { message: 'Employee not found.', code: 'NOT_FOUND' } });
 
     const myZoneId = await resolveUserZoneId(req.user);
-    if (myZoneId !== null && result.rows[0].zone_id !== null && result.rows[0].zone_id !== myZoneId) {
+    if (myZoneId === NO_ZONE || (myZoneId !== null && result.rows[0].zone_id !== null && result.rows[0].zone_id !== myZoneId)) {
       return res.status(403).json({ error: { message: 'You do not have access to this employee.', code: 'FORBIDDEN' } });
     }
     // A zone-scoped viewer with a null-zone employee (e.g. an office role)

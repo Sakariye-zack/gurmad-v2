@@ -1,5 +1,6 @@
 const express = require('express');
 const { pool } = require('../db');
+const { resolveScopedZoneId, NO_ZONE } = require('../lib/zoneScope');
 const { authenticateToken, requireRole } = require('../middleware/auth');
 const {
   resolvePeriod, getExecutiveSummary, getRevenueForPeriod, getZonePerformance,
@@ -17,11 +18,11 @@ const router = express.Router();
 // pattern as every closed module — no new engine.
 const ZONE_SCOPED_ROLES = ['gudoomiye', 'zone_accountant'];
 
+// Shared fail-closed zone scope (lib/zoneScope.js): null = company-wide,
+// a zone id, or NO_ZONE (-1) for a scoped role with no resolvable zone —
+// which matches no row and fails every zone check.
 async function resolveUserZoneId(user) {
-  if (!ZONE_SCOPED_ROLES.includes((user.role || '').toLowerCase())) return null;
-  if (!user.zone) return null;
-  const r = await pool.query('SELECT id FROM zones WHERE name = $1', [user.zone]);
-  return r.rows[0]?.id ?? null;
+  return resolveScopedZoneId(user, { scopedRoles: ZONE_SCOPED_ROLES });
 }
 
 router.get('/summary', authenticateToken, requireRole('admin', 'gudoomiye', 'zone_accountant', 'head_of_cashiers', 'cashier', 'collector'), async (req, res) => {
@@ -143,7 +144,7 @@ router.get('/operations-today', authenticateToken, requireRole(...OPS_ROLES), as
     const tz = await getTimezone();
     const today = localParts(new Date(), tz).date;
     const zoneId = await resolveUserZoneId(req.user);
-    const noZone = role !== 'admin' && zoneId === null;
+    const noZone = zoneId === NO_ZONE || (role !== 'admin' && zoneId === null);
     const counter = loadDebtCandidateCounter();
 
     if (noZone) {
@@ -192,7 +193,7 @@ router.get('/setup-health', authenticateToken, requireRole(...OPS_ROLES), async 
   try {
     const { getSetupHealth, emptySetupHealth } = require('../lib/setupHealth');
     const zoneId = await resolveUserZoneId(req.user);
-    if (role !== 'admin' && zoneId === null) return res.json({ data: { zone_id: null, ...emptySetupHealth() } });
+    if (zoneId === NO_ZONE || (role !== 'admin' && zoneId === null)) return res.json({ data: { zone_id: null, ...emptySetupHealth() } });
     res.json({ data: { zone_id: zoneId, ...(await getSetupHealth(zoneId)) } });
   } catch (err) {
     res.status(500).json({ error: { message: 'Failed to load setup checklist.', code: 'INTERNAL' } });

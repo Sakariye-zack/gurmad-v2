@@ -2,6 +2,7 @@ const express = require('express');
 const crypto = require('crypto');
 const multer = require('multer');
 const { pool, logAudit } = require('../db');
+const { resolveZoneScope } = require('../lib/zoneScope');
 const { authenticateToken, requireRole } = require('../middleware/auth');
 const { applyBatchCustomerStatusChange, getProofSettings } = require('../lib/collectionValidation');
 const { sniffFileType } = require('../lib/fileSniff');
@@ -434,9 +435,8 @@ router.get('/photo/:batchCustomerId', requireRole(...VIEW_ROLES), async (req, re
   }
   const role = (req.user.role || '').toLowerCase();
   if (['gudoomiye', 'zone_accountant'].includes(role)) {
-    const zoneRes = await pool.query('SELECT id FROM zones WHERE name = $1', [req.user.zone]);
-    const myZoneId = zoneRes.rows[0]?.id ?? null;
-    if (myZoneId === null || r.rows[0].zone_id !== myZoneId) {
+    const zs = await resolveZoneScope(req.user);
+    if (zs.mode !== 'zone' || r.rows[0].zone_id !== zs.zoneId) {
       return res.status(403).json({ error: { message: 'You do not have access to this photo.', code: 'FORBIDDEN' } });
     }
   }

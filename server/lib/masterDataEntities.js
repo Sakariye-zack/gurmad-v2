@@ -1,4 +1,4 @@
-const { pool } = require('../db');
+const { resolveScopedZoneId } = require('./zoneScope');
 
 // Master Functional Completion Program — Phase 6: Import/Export + Master
 // Data Governance. This is THE explicit entity allowlist (Implementation
@@ -9,11 +9,11 @@ const { pool } = require('../db');
 
 const ZONE_SCOPED_ROLES = ['gudoomiye', 'zone_accountant'];
 
+// Shared fail-closed zone scope (lib/zoneScope.js): null = company-wide,
+// a zone id, or NO_ZONE (-1) for a scoped role with no resolvable zone —
+// which matches no row and fails every zone check.
 async function resolveUserZoneId(user) {
-  if (!ZONE_SCOPED_ROLES.includes((user.role || '').toLowerCase())) return null;
-  if (!user.zone) return null;
-  const r = await pool.query('SELECT id FROM zones WHERE name = $1', [user.zone]);
-  return r.rows[0]?.id ?? null;
+  return resolveScopedZoneId(user, { scopedRoles: ZONE_SCOPED_ROLES });
 }
 
 // ============================================================

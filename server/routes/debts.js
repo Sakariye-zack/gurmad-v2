@@ -1,5 +1,6 @@
 const express = require('express');
 const { pool, logAudit } = require('../db');
+const { resolveZoneScope } = require('../lib/zoneScope');
 const { authenticateToken, requireRole } = require('../middleware/auth');
 const { getInvoiceBalance, getCurrentExchangeRate, paidInInvoiceCurrency, EPSILON } = require('../lib/financialCalculations');
 const { amountPrecisionError, PaymentError } = require('../lib/paymentRules');
@@ -55,19 +56,12 @@ const bad = (res, message, code = 'VALIDATION', status = 400) => res.status(stat
 const curOf = (c) => (c === 'SLSH' ? 'SLSH' : 'USD');
 const validDate = (d) => DATE_RE.test(String(d)) && new Date(d + 'T00:00:00Z').toISOString().slice(0, 10) === d;
 
-async function resolveUserZoneId(user) {
-  if (!ZONE_SCOPED_ROLES.includes((user.role || '').toLowerCase())) return null;
-  if (!user.zone) return null;
-  const r = await pool.query('SELECT id FROM zones WHERE name = $1', [user.zone]);
-  return r.rows[0]?.id ?? null;
-}
-
-// Zone scope for every read and write in this file. A zone-scoped role whose
-// zone is missing or unresolvable sees / touches nothing (fail closed).
+// Zone scope for every read and write in this file (shared helper,
+// lib/zoneScope.js). A zone-scoped role whose zone is missing or
+// unresolvable sees / touches nothing (fail closed).
 async function resolveScope(user) {
-  const scoped = ZONE_SCOPED_ROLES.includes((user.role || '').toLowerCase());
-  const zoneId = await resolveUserZoneId(user);
-  return { zoneId, denied: scoped && zoneId === null };
+  const s = await resolveZoneScope(user, { scopedRoles: ZONE_SCOPED_ROLES });
+  return { zoneId: s.mode === 'zone' ? s.zoneId : null, denied: s.mode === 'none' };
 }
 async function customerInScope(scope, customerId) {
   if (scope.denied) return false;

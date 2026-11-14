@@ -1,5 +1,6 @@
 const express = require('express');
 const { pool, logAudit } = require('../db');
+const { resolveScopedZoneId, resolveZoneScope } = require('../lib/zoneScope');
 const { authenticateToken, requireRole } = require('../middleware/auth');
 const { recalculateInvoiceStatus, getCurrentExchangeRate, paidInInvoiceCurrency, EPSILON } = require('../lib/financialCalculations');
 // Called as zaadService.requestZaadPayment(...) (module property, not a
@@ -29,11 +30,11 @@ function parseStrictId(raw) {
   return parseInt(raw, 10);
 }
 
+// Shared fail-closed zone scope (lib/zoneScope.js): null = company-wide,
+// a zone id, or NO_ZONE (-1) for a scoped role with no resolvable zone —
+// which matches no row and fails every zone check.
 async function resolveUserZoneId(user) {
-  if (!ZONE_SCOPED_ROLES.includes((user.role || '').toLowerCase())) return null;
-  if (!user.zone) return null;
-  const r = await pool.query('SELECT id FROM zones WHERE name = $1', [user.zone]);
-  return r.rows[0]?.id ?? null;
+  return resolveScopedZoneId(user, { scopedRoles: ZONE_SCOPED_ROLES });
 }
 
 // Read-only pre-check shared with POST /zaad-request (runs BEFORE any
@@ -353,15 +354,14 @@ const LOCAL_TS = `(p.created_at::timestamptz AT TIME ZONE $1)`;
 // parameter, as a naive timestamp comparable with payments.created_at, so
 // filters hit idx_payments_created_at.
 const localMidnight = (expr) => `((((${expr})::date)::timestamp AT TIME ZONE $1)::timestamp)`;
-const ZONE_SCOPED_TX_ROLES = ['gudoomiye', 'zone_accountant'];
 const TX_CSV_MAX_ROWS = 20000;
 
 async function txScope(user, params, where) {
-  const myZoneId = await resolveUserZoneId(user);
-  // Fail closed (new endpoints only): a zone-scoped role whose zone is
-  // missing or unresolvable sees nothing, never everything.
-  if (myZoneId === null && ZONE_SCOPED_TX_ROLES.includes((user.role || '').toLowerCase())) where.push('FALSE');
-  if (myZoneId !== null) { params.push(myZoneId); where.push(`c.zone_id = $${params.length}`); }
+  // Shared fail-closed scope (lib/zoneScope.js): a zone-scoped role whose
+  // zone is missing or unresolvable sees nothing, never everything.
+  const s = await resolveZoneScope(user, { scopedRoles: ZONE_SCOPED_ROLES });
+  if (s.mode === 'none') where.push('FALSE');
+  if (s.mode === 'zone') { params.push(s.zoneId); where.push(`c.zone_id = $${params.length}`); }
   if ((user.role || '').toLowerCase() === 'cashier') {
     params.push(user.id ?? -1);
     where.push(`p.cashier_id = $${params.length}`);
