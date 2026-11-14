@@ -7,6 +7,7 @@ const {
   getCollectionHistory, getRevenueForPeriod, getInvoicesSummary, getPaymentsSummary, getDebtsSummary,
   getCashoutSummary, getFinancialSummary, toCsv,
 } = require('../lib/reportsCalculations');
+const { getTimezone } = require('../lib/autoBilling');
 
 const router = express.Router();
 
@@ -40,9 +41,10 @@ async function resolveOwnEmployeeId(user) {
   return r.rows[0]?.id ?? null;
 }
 
-function parsePeriodFromQuery(req) {
+// Preset periods are company-timezone days (lib/companyTime.js).
+async function parsePeriodFromQuery(req) {
   const period = req.query.period || 'today';
-  return resolvePeriod(period, req.query.start, req.query.end);
+  return resolvePeriod(period, req.query.start, req.query.end, await getTimezone());
 }
 
 // ---------- A. Executive Summary (operational roles only — see report,
@@ -50,7 +52,7 @@ function parsePeriodFromQuery(req) {
 // instead, not a scoped-down Executive Summary, per the Implementation
 // Report's own note) ----------
 router.get('/executive-summary', authenticateToken, requireRole(...OPERATIONAL_ROLES), async (req, res) => {
-  const p = parsePeriodFromQuery(req);
+  const p = await parsePeriodFromQuery(req);
   if (!p) return res.status(400).json({ error: { message: 'A valid period is required.', code: 'VALIDATION' } });
   try {
     const myZoneId = await resolveUserZoneId(req.user);
@@ -64,7 +66,7 @@ router.get('/executive-summary', authenticateToken, requireRole(...OPERATIONAL_R
 
 // ---------- B. Collector Performance ----------
 router.get('/collector-performance', authenticateToken, requireRole(...OPERATIONAL_ROLES, ...COLLECTOR_ROLES), async (req, res) => {
-  const p = parsePeriodFromQuery(req);
+  const p = await parsePeriodFromQuery(req);
   if (!p) return res.status(400).json({ error: { message: 'A valid period is required.', code: 'VALIDATION' } });
   try {
     const role = (req.user.role || '').toLowerCase();
@@ -114,7 +116,7 @@ async function resolveDrillEmployee(req, rawId, p, myZoneId) {
 }
 
 router.get('/collector-performance/:employeeId/daily', authenticateToken, requireRole(...OPERATIONAL_ROLES, ...COLLECTOR_ROLES), async (req, res) => {
-  const p = parsePeriodFromQuery(req);
+  const p = await parsePeriodFromQuery(req);
   if (!p) return res.status(400).json({ error: { message: 'A valid period is required.', code: 'VALIDATION' } });
   try {
     const myZoneId = await resolveUserZoneId(req.user);
@@ -129,7 +131,7 @@ router.get('/collector-performance/:employeeId/daily', authenticateToken, requir
 
 // ---------- C. Zone Performance ----------
 router.get('/zone-performance', authenticateToken, requireRole(...OPERATIONAL_ROLES), async (req, res) => {
-  const p = parsePeriodFromQuery(req);
+  const p = await parsePeriodFromQuery(req);
   if (!p) return res.status(400).json({ error: { message: 'A valid period is required.', code: 'VALIDATION' } });
   try {
     const includeFinancial = FINANCIAL_ROLES.includes((req.user.role || '').toLowerCase());
@@ -144,7 +146,7 @@ router.get('/zone-performance', authenticateToken, requireRole(...OPERATIONAL_RO
 
 // ---------- D. Truck Performance ----------
 router.get('/truck-performance', authenticateToken, requireRole(...OPERATIONAL_ROLES), async (req, res) => {
-  const p = parsePeriodFromQuery(req);
+  const p = await parsePeriodFromQuery(req);
   if (!p) return res.status(400).json({ error: { message: 'A valid period is required.', code: 'VALIDATION' } });
   try {
     const myZoneId = await resolveUserZoneId(req.user);
@@ -158,7 +160,7 @@ router.get('/truck-performance', authenticateToken, requireRole(...OPERATIONAL_R
 
 // ---------- E. Collection History ----------
 router.get('/collection-history', authenticateToken, requireRole(...OPERATIONAL_ROLES), async (req, res) => {
-  const p = parsePeriodFromQuery(req);
+  const p = await parsePeriodFromQuery(req);
   if (!p) return res.status(400).json({ error: { message: 'A valid period is required.', code: 'VALIDATION' } });
   try {
     const myZoneId = await resolveUserZoneId(req.user);
@@ -176,7 +178,7 @@ router.get('/collection-history', authenticateToken, requireRole(...OPERATIONAL_
 
 // ---------- F. Revenue ----------
 router.get('/revenue', authenticateToken, requireRole(...FINANCIAL_ROLES), async (req, res) => {
-  const p = parsePeriodFromQuery(req);
+  const p = await parsePeriodFromQuery(req);
   if (!p) return res.status(400).json({ error: { message: 'A valid period is required.', code: 'VALIDATION' } });
   try {
     const role = (req.user.role || '').toLowerCase();
@@ -193,7 +195,7 @@ router.get('/revenue', authenticateToken, requireRole(...FINANCIAL_ROLES), async
 
 // ---------- Invoices / Payments / Debts summaries ----------
 router.get('/invoices-summary', authenticateToken, requireRole(...FINANCIAL_ROLES), async (req, res) => {
-  const p = parsePeriodFromQuery(req);
+  const p = await parsePeriodFromQuery(req);
   if (!p) return res.status(400).json({ error: { message: 'A valid period is required.', code: 'VALIDATION' } });
   try {
     const myZoneId = await resolveUserZoneId(req.user);
@@ -207,7 +209,7 @@ router.get('/invoices-summary', authenticateToken, requireRole(...FINANCIAL_ROLE
 });
 
 router.get('/payments-summary', authenticateToken, requireRole(...FINANCIAL_ROLES), async (req, res) => {
-  const p = parsePeriodFromQuery(req);
+  const p = await parsePeriodFromQuery(req);
   if (!p) return res.status(400).json({ error: { message: 'A valid period is required.', code: 'VALIDATION' } });
   try {
     const role = (req.user.role || '').toLowerCase();
@@ -223,7 +225,7 @@ router.get('/payments-summary', authenticateToken, requireRole(...FINANCIAL_ROLE
 });
 
 router.get('/debts-summary', authenticateToken, requireRole(...FINANCIAL_ROLES), async (req, res) => {
-  const p = parsePeriodFromQuery(req);
+  const p = await parsePeriodFromQuery(req);
   if (!p) return res.status(400).json({ error: { message: 'A valid period is required.', code: 'VALIDATION' } });
   try {
     const myZoneId = await resolveUserZoneId(req.user);
@@ -238,7 +240,7 @@ router.get('/debts-summary', authenticateToken, requireRole(...FINANCIAL_ROLES),
 
 // ---------- G. Cashout / Reconciliation ----------
 router.get('/cashout-summary', authenticateToken, requireRole(...FINANCIAL_ROLES), async (req, res) => {
-  const p = parsePeriodFromQuery(req);
+  const p = await parsePeriodFromQuery(req);
   if (!p) return res.status(400).json({ error: { message: 'A valid period is required.', code: 'VALIDATION' } });
   try {
     const role = (req.user.role || '').toLowerCase();
@@ -253,7 +255,7 @@ router.get('/cashout-summary', authenticateToken, requireRole(...FINANCIAL_ROLES
 
 // ---------- H. Financial Summary ----------
 router.get('/financial-summary', authenticateToken, requireRole(...FINANCIAL_ROLES), async (req, res) => {
-  const p = parsePeriodFromQuery(req);
+  const p = await parsePeriodFromQuery(req);
   if (!p) return res.status(400).json({ error: { message: 'A valid period is required.', code: 'VALIDATION' } });
   try {
     const myZoneId = await resolveUserZoneId(req.user);
@@ -328,7 +330,7 @@ router.get('/:category/export.csv', authenticateToken, async (req, res) => {
   if (role !== 'admin' && !def.roles.includes(role)) {
     return res.status(403).json({ error: { message: 'You do not have permission to export this report.', code: 'FORBIDDEN' } });
   }
-  const p = parsePeriodFromQuery(req);
+  const p = await parsePeriodFromQuery(req);
   if (!p) return res.status(400).json({ error: { message: 'A valid period is required.', code: 'VALIDATION' } });
   try {
     const myZoneId = await resolveUserZoneId(req.user);

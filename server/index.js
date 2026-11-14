@@ -233,6 +233,7 @@ runMigrations()
   .then(() => {
     app.listen(PORT, () => {
       console.log(`gurmad-v2-server listening on :${PORT}`);
+      require('./db').checkServerDefaultTimezone().catch(() => {});
       require('./lib/autoBilling').startScheduler();
       require('./lib/dailyLists').startScheduler();
       require('./lib/backupMonitor').startMonitor();

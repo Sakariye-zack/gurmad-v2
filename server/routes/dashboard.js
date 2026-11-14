@@ -27,7 +27,7 @@ async function resolveUserZoneId(user) {
 
 router.get('/summary', authenticateToken, requireRole('admin', 'gudoomiye', 'zone_accountant', 'head_of_cashiers', 'cashier', 'collector'), async (req, res) => {
   const role = (req.user.role || '').toLowerCase();
-  const p = resolvePeriod(req.query.period || 'today', req.query.start, req.query.end);
+  const p = resolvePeriod(req.query.period || 'today', req.query.start, req.query.end, await getTimezone());
   if (!p) return res.status(400).json({ error: { message: 'A valid period is required.', code: 'VALIDATION' } });
 
   try {

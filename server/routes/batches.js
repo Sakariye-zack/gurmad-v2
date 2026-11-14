@@ -879,10 +879,12 @@ router.post('/:id/customers/:customerId/reschedule', authenticateToken, requireR
 
       if (create_new_target) {
         const { batchNumber, batchCode } = await generateBatchCode(client, sourceBatch.zone_id, sourceBatch.cycle_id);
+        // Company-local today (risk fix 9), not the DB session's CURRENT_DATE.
+        const today = require('../lib/companyTime').localDate(new Date(), await require('../lib/autoBilling').getTimezone());
         const newBatch = await client.query(
           `INSERT INTO batches (batch_code, zone_id, cycle_id, batch_number, customer_type, commercial_shift, start_date, status, created_by, notes)
-           VALUES ($1,$2,$3,$4,$5,$6,CURRENT_DATE,'draft',$7,$8) RETURNING *`,
-          [batchCode, sourceBatch.zone_id, sourceBatch.cycle_id, batchNumber, sourceBatch.customer_type, sourceBatch.commercial_shift, req.user.id, `Created via reschedule from batch ${sourceBatch.batch_code}`]
+           VALUES ($1,$2,$3,$4,$5,$6,$9::date,'draft',$7,$8) RETURNING *`,
+          [batchCode, sourceBatch.zone_id, sourceBatch.cycle_id, batchNumber, sourceBatch.customer_type, sourceBatch.commercial_shift, req.user.id, `Created via reschedule from batch ${sourceBatch.batch_code}`, today]
         );
         targetBatchId = newBatch.rows[0].id;
       } else {

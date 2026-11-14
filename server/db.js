@@ -13,6 +13,25 @@ const { Pool, types } = require('pg');
 // matches what the frontend's plain <input type="date"> already expects.
 types.setTypeParser(1082, (val) => val);
 
+// Timezone robustness (risk fix 9). Every naive TIMESTAMP column in this
+// schema (created_at DEFAULT CURRENT_TIMESTAMP, NOW() writes, ...) is
+// written in the DB SESSION timezone, and a lot of SQL reads them back as
+// UTC ("col AT TIME ZONE 'UTC' AT TIME ZONE <company tz>"). Production
+// already runs UTC sessions; a dev/QA host whose Postgres default is e.g.
+// Africa/Nairobi silently stored local wall time instead, so date maths
+// drifted by the UTC offset (late-evening "today" and per-day reports).
+// Every pool session is therefore forced to UTC (startup option + a
+// connect hook as a second guard), and the Node side is made to agree
+// regardless of the process TZ: JS Date parameters are serialized as UTC
+// and naive TIMESTAMP values (OID 1114) are parsed as UTC instants. On a
+// host whose Node TZ is already UTC (production) both are no-ops.
+const SESSION_TIMEZONE = 'UTC';
+require('pg').defaults.parseInputDatesAsUTC = true;
+types.setTypeParser(1114, (val) => {
+  const d = new Date(val.replace(' ', 'T') + 'Z');
+  return Number.isNaN(d.getTime()) ? val : d;
+});
+
 // Production Readiness (T) — O-6, Implementation Spec §4. V2 previously had
 // NO SSL/TLS support at all, unlike the reference backend (whose own
 // db.js has a conditional SSL block keyed on the host string containing
@@ -53,7 +72,41 @@ const pool = new Pool({
         ca: process.env.DB_SSL_CA || undefined,
       }
     : false,
+  options: `-c timezone=${SESSION_TIMEZONE}`,
 });
+
+// Second guard: some poolers (pgbouncer in transaction mode) drop startup
+// options. The query is queued on the client before it is handed out, so it
+// always runs before the caller's first statement.
+pool.on('connect', (client) => {
+  client.query(`SET TIME ZONE '${SESSION_TIMEZONE}'`).catch((err) => {
+    console.error('FATAL: could not set the DB session timezone to UTC.', err.message);
+  });
+});
+
+// Boot-time notice (read-only): if the server's own default timezone is not
+// UTC, timestamps written by a version before risk fix 9 were stored in that
+// timezone. Logged once so an operator can tell; nothing is rewritten.
+async function checkServerDefaultTimezone() {
+  const { Client } = require('pg');
+  const c = new Client({
+    host: process.env.DB_HOST, port: Number(process.env.DB_PORT || 5432), database: process.env.DB_NAME,
+    user: process.env.DB_USER, password: process.env.DB_PASSWORD,
+    ssl: useSsl ? { rejectUnauthorized: process.env.DB_SSL_REJECT_UNAUTHORIZED !== 'false', ca: process.env.DB_SSL_CA || undefined } : false,
+  });
+  try {
+    await c.connect();
+    const tz = (await c.query('SHOW timezone')).rows[0].TimeZone;
+    if (!['UTC', 'Etc/UTC', 'GMT', 'Etc/GMT', 'Zulu', 'UCT', 'Universal'].includes(tz)) {
+      console.warn(`[db] NOTE: the database server default timezone is "${tz}". All V2 sessions now run in UTC; naive timestamps written by older builds on this database were stored as ${tz} wall time.`);
+    }
+    return tz;
+  } catch (e) {
+    return null;
+  } finally {
+    await c.end().catch(() => {});
+  }
+}
 
 // Fail loudly on a real connection error (bad certificate, unreachable
 // host, handshake failure) rather than letting it surface only as a
@@ -2757,4 +2810,4 @@ async function logAudit({ actorId, actorUsername, action, entityType, entityId, 
   );
 }
 
-module.exports = { pool, runMigrations, runCashoutV2Migrations, runDebtsV2Migrations, logAudit, logPortalAudit, ensureAuthEventsCheck, AUTH_EVENT_TYPES };
+module.exports = { pool, runMigrations, runCashoutV2Migrations, runDebtsV2Migrations, logAudit, logPortalAudit, ensureAuthEventsCheck, AUTH_EVENT_TYPES, SESSION_TIMEZONE, checkServerDefaultTimezone };

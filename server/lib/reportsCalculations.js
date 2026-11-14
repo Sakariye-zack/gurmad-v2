@@ -1,6 +1,7 @@
 const { pool } = require('../db');
 const { getCurrentExchangeRate } = require('./financialCalculations');
 const { haversineMeters } = require('./geo');
+const ct = require('./companyTime');
 
 // Module 8 — Reports. The ONE shared aggregation/calculation module for
 // every reporting figure in V2 — Reports today, a future Dashboard later
@@ -11,22 +12,24 @@ const { haversineMeters } = require('./geo');
 
 // ---------- Reporting periods (OD-5) ----------
 
-function startOfDay(d) { const x = new Date(d); x.setHours(0, 0, 0, 0); return x; }
-function addDays(d, n) { const x = new Date(d); x.setDate(x.getDate() + n); return x; }
-function startOfWeek(d) { const x = startOfDay(d); const day = x.getDay(); x.setDate(x.getDate() - day); return x; }
-function startOfMonth(d) { return new Date(d.getFullYear(), d.getMonth(), 1); }
-function startOfQuarter(d) { const q = Math.floor(d.getMonth() / 3); return new Date(d.getFullYear(), q * 3, 1); }
-
 // UI label is always "Quarterly", never "3 months" (exact instruction).
 const PERIOD_PRESETS = ['today', 'this_week', 'this_month', 'quarterly', 'custom'];
 
-function resolvePeriod(period, customStart, customEnd) {
-  const now = new Date();
+// Preset periods are COMPANY-timezone calendar days (risk fix 9): "today" is
+// the company's today whatever timezone the Node process runs in. Bounds
+// are absolute instants (JS Dates) of company-local midnights; db.js
+// serializes them as UTC to match the UTC session's naive timestamps.
+// `now` is injectable for tests.
+function resolvePeriod(period, customStart, customEnd, tz = 'Africa/Mogadishu', now = new Date()) {
+  const today = ct.localDate(now, tz);
+  const mid = (d) => ct.zonedMidnight(d, tz);
+  const end = mid(ct.addDays(today, 1));
+  const [y, m] = today.split('-').map(Number);
   switch (period) {
-    case 'today': return { start: startOfDay(now), end: startOfDay(addDays(now, 1)) };
-    case 'this_week': return { start: startOfWeek(now), end: startOfDay(addDays(now, 1)) };
-    case 'this_month': return { start: startOfMonth(now), end: startOfDay(addDays(now, 1)) };
-    case 'quarterly': return { start: startOfQuarter(now), end: startOfDay(addDays(now, 1)) };
+    case 'today': return { start: mid(today), end };
+    case 'this_week': return { start: mid(ct.addDays(today, -ct.weekday(today))), end };
+    case 'this_month': return { start: mid(`${y}-${String(m).padStart(2, '0')}-01`), end };
+    case 'quarterly': return { start: mid(`${y}-${String(Math.floor((m - 1) / 3) * 3 + 1).padStart(2, '0')}-01`), end };
     case 'custom': {
       const start = new Date(customStart);
       const end = new Date(customEnd);

@@ -8,7 +8,12 @@ if (!BASE) throw new Error('Run the suite with `npm test` (TEST_BASE is set by t
 if (!/^gurmad_v2_test\w*$/.test(process.env.DB_NAME || '')) throw new Error('Tests must run against gurmad_v2_test only.');
 
 const PASSWORD = 'TestPass123!';
-const db = new Pool({ host: process.env.DB_HOST, port: process.env.DB_PORT, database: process.env.DB_NAME, user: process.env.DB_USER, password: process.env.DB_PASSWORD });
+// Risk fix 9: the fixture pool runs in the same session timezone (UTC) and
+// with the same Date (de)serialization as the server's pool (requiring
+// ../db applies those pg-wide settings), so rows a test inserts directly
+// compare exactly like rows the server writes, whatever the host timezone.
+const { SESSION_TIMEZONE } = require('../db');
+const db = new Pool({ host: process.env.DB_HOST, port: process.env.DB_PORT, database: process.env.DB_NAME, user: process.env.DB_USER, password: process.env.DB_PASSWORD, options: `-c timezone=${SESSION_TIMEZONE}` });
 
 async function api(method, url, { token, body, headers } = {}) {
   const res = await fetch(BASE + '/api/v2' + url, {
