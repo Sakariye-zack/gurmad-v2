@@ -75,14 +75,16 @@ const pool = new Pool({
   options: `-c timezone=${SESSION_TIMEZONE}`,
 });
 
-// Second guard: some poolers (pgbouncer in transaction mode) drop startup
-// options. The query is queued on the client before it is handed out, so it
-// always runs before the caller's first statement.
-pool.on('connect', (client) => {
-  client.query(`SET TIME ZONE '${SESSION_TIMEZONE}'`).catch((err) => {
-    console.error('FATAL: could not set the DB session timezone to UTC.', err.message);
-  });
-});
+// Second guard, checked once at boot (index.js): a pooler that drops startup
+// options (e.g. pgbouncer in transaction mode) would leave sessions in the
+// server default — logged loudly. (A per-connection `SET TIME ZONE` hook was
+// dropped: issuing a query from pg's 'connect' event races the caller's
+// first query, which pg deprecates.)
+async function verifySessionTimezone() {
+  const tz = (await pool.query('SHOW timezone')).rows[0].TimeZone;
+  if (tz !== SESSION_TIMEZONE) console.error(`FATAL: DB sessions run in "${tz}", expected ${SESSION_TIMEZONE} — the startup option was not applied (connection pooler?).`);
+  return tz;
+}
 
 // Boot-time notice (read-only): if the server's own default timezone is not
 // UTC, timestamps written by a version before risk fix 9 were stored in that
@@ -2845,4 +2847,4 @@ async function logAudit({ actorId, actorUsername, action, entityType, entityId, 
   );
 }
 
-module.exports = { pool, runMigrations, runCashoutV2Migrations, runDebtsV2Migrations, logAudit, logPortalAudit, ensureAuthEventsCheck, AUTH_EVENT_TYPES, SESSION_TIMEZONE, checkServerDefaultTimezone };
+module.exports = { pool, runMigrations, runCashoutV2Migrations, runDebtsV2Migrations, logAudit, logPortalAudit, ensureAuthEventsCheck, AUTH_EVENT_TYPES, SESSION_TIMEZONE, checkServerDefaultTimezone, verifySessionTimezone };
