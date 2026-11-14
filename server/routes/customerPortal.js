@@ -5,7 +5,7 @@ const fs = require('fs');
 const bcrypt = require('bcrypt');
 const multer = require('multer');
 const rateLimit = require('express-rate-limit');
-const { pool, logPortalAudit } = require('../db');
+const { pool, logAudit, logPortalAudit } = require('../db');
 const { sniffFileType } = require('../lib/fileSniff');
 const { authenticateToken, requireRole } = require('../middleware/auth');
 const { authenticateCustomerPortal, issuePortalToken } = require('../middleware/customerPortalAuth');
@@ -25,6 +25,8 @@ const paymentsRouter = require('./payments');
 const { DEBT_REMAINING_SQL } = require('../lib/debtPayments');
 const { createStaffNotification, logNotificationFailure } = require('../lib/staffNotifications');
 const { EPSILON } = require('../lib/financialCalculations');
+const { CODE_RE, MAX_ACTIVATION_ATTEMPTS, verifyCode, issueActivationCode, activationState } = require('../lib/portalActivation');
+const { resolveZoneScope } = require('../lib/zoneScope');
 
 const COMPLAINT_UPLOAD_DIR = path.join(__dirname, '..', 'uploads', 'complaints');
 fs.mkdirSync(COMPLAINT_UPLOAD_DIR, { recursive: true });
@@ -90,13 +92,14 @@ router.post('/auth/login', authLimiter, async (req, res) => {
        FROM customer_portal_accounts cpa
        JOIN customers c ON c.id = cpa.customer_id
        WHERE c.phone = $1
-       ORDER BY (cpa.status = 'active') DESC, cpa.id
+       ORDER BY (cpa.status = 'active') DESC, (cpa.status = 'pending_activation') DESC, cpa.id
        LIMIT 1`,
       [phone.trim()]
     );
     // Deterministic: if several customers share the phone, an active
-    // account always wins (lowest account id); a non-active one is only
-    // ever picked when no active one exists, and then fails below.
+    // account always wins (lowest account id), then one waiting for its
+    // activation code; a disabled one is only ever picked when nothing else
+    // exists, and then fails below.
     if (custRes.rows.length === 0) {
       return res.status(401).json(GENERIC_LOGIN_FAIL);
     }
@@ -106,7 +109,9 @@ router.post('/auth/login', authLimiter, async (req, res) => {
       await logPortalAudit({ portalAccountId: account.id, customerId: account.customer_id, action: 'login_failed', ipAddress: clientIp(req), details: { reason: 'locked' } });
       return res.status(401).json(GENERIC_LOGIN_FAIL);
     }
-    if (account.status !== 'active') {
+    // 'pending_activation' (risk fix 10) continues to the password check:
+    // a correct password then gets ACTIVATION_REQUIRED, never a session.
+    if (account.status !== 'active' && account.status !== 'pending_activation') {
       await logPortalAudit({ portalAccountId: account.id, customerId: account.customer_id, action: 'login_failed', ipAddress: clientIp(req), details: { reason: 'disabled' } });
       return res.status(401).json(GENERIC_LOGIN_FAIL);
     }
@@ -126,6 +131,18 @@ router.post('/auth/login', authLimiter, async (req, res) => {
       return res.status(401).json(GENERIC_LOGIN_FAIL);
     }
 
+    if (account.status === 'pending_activation') {
+      await pool.query(`UPDATE customer_portal_accounts SET failed_login_count = 0, locked_until = NULL, updated_at = NOW() WHERE id = $1`, [account.id]);
+      const state = activationState(account);
+      await logPortalAudit({ portalAccountId: account.id, customerId: account.customer_id, action: 'login_activation_required', ipAddress: clientIp(req), details: { activation_status: state } });
+      return res.status(403).json({ error: {
+        message: state === 'locked' ? 'Too many wrong activation codes. Call our office to get a new activation code.'
+          : state === 'expired' ? 'Your activation code has expired. Call our office to get a new one.'
+            : 'Enter the activation code our office gave you on the phone to activate your account.',
+        code: 'ACTIVATION_REQUIRED', activation_status: state,
+      } });
+    }
+
     await pool.query(
       `UPDATE customer_portal_accounts SET failed_login_count = 0, locked_until = NULL, last_login_at = NOW(), updated_at = NOW() WHERE id = $1`,
       [account.id]
@@ -140,6 +157,79 @@ router.post('/auth/login', authLimiter, async (req, res) => {
     return res.json({ data: { token, customer: { id: account.customer_id, name: account.customer_name } } });
   } catch (err) {
     return res.status(500).json({ error: { message: 'Login failed.', code: 'INTERNAL' } });
+  }
+});
+
+// Risk fix 10 — first sign-in of an approved signup account: phone +
+// password + the 6-digit code staff read out on the call-back. On success
+// the account becomes 'active' and a normal session is issued. A wrong
+// code counts towards MAX_ACTIVATION_ATTEMPTS (then locked until staff
+// issue a new code); an expired code must be re-issued by staff. The
+// password is checked first and wrong passwords use the login lockout.
+router.post('/auth/activate', authLimiter, async (req, res) => {
+  const { phone, password, code } = req.body || {};
+  if (typeof phone !== 'string' || typeof password !== 'string' || typeof code !== 'string' || !phone.trim() || !password) {
+    return res.status(400).json({ error: { message: 'Phone number, password and activation code are required.', code: 'VALIDATION' } });
+  }
+  const cleanCode = code.replace(/\s+/g, '');
+  if (!CODE_RE.test(cleanCode)) {
+    return res.status(400).json({ error: { message: 'The activation code has 6 digits.', code: 'VALIDATION' } });
+  }
+  const client = await pool.connect();
+  let committed = false;
+  try {
+    const found = await client.query(
+      `SELECT cpa.id FROM customer_portal_accounts cpa JOIN customers c ON c.id = cpa.customer_id
+       WHERE c.phone = $1 ORDER BY (cpa.status = 'pending_activation') DESC, (cpa.status = 'active') DESC, cpa.id LIMIT 1`,
+      [phone.trim()]);
+    if (!found.rows[0]) return res.status(401).json(GENERIC_LOGIN_FAIL);
+    await client.query('BEGIN');
+    const account = (await client.query(
+      `SELECT cpa.*, c.name AS customer_name FROM customer_portal_accounts cpa JOIN customers c ON c.id = cpa.customer_id WHERE cpa.id = $1 FOR UPDATE OF cpa`,
+      [found.rows[0].id])).rows[0];
+    const fail = async (status, body, audit) => {
+      await client.query('COMMIT'); committed = true;
+      if (audit) await logPortalAudit({ portalAccountId: account.id, customerId: account.customer_id, action: audit.action, ipAddress: clientIp(req), details: audit.details || null });
+      return res.status(status).json(body);
+    };
+    if (account.status !== 'pending_activation') return fail(401, GENERIC_LOGIN_FAIL, { action: 'activation_failed', details: { reason: `status_${account.status}` } });
+    if (account.locked_until && new Date(account.locked_until) > new Date()) return fail(401, GENERIC_LOGIN_FAIL, { action: 'activation_failed', details: { reason: 'locked' } });
+    if (!(await bcrypt.compare(password, account.password_hash))) {
+      const failCount = account.failed_login_count + 1;
+      const lockUntil = failCount >= FAILED_LOGIN_LOCK_THRESHOLD ? new Date(Date.now() + LOCK_WINDOW_MS) : null;
+      await client.query('UPDATE customer_portal_accounts SET failed_login_count = $1, locked_until = $2, updated_at = NOW() WHERE id = $3', [failCount, lockUntil, account.id]);
+      return fail(401, GENERIC_LOGIN_FAIL, { action: lockUntil ? 'account_locked' : 'activation_failed', details: { reason: 'password' } });
+    }
+    const state = activationState(account);
+    if (state === 'locked') {
+      return fail(403, { error: { message: 'Too many wrong activation codes. Call our office to get a new activation code.', code: 'ACTIVATION_LOCKED' } }, { action: 'activation_failed', details: { reason: 'locked_attempts' } });
+    }
+    if (state === 'expired') {
+      return fail(403, { error: { message: 'Your activation code has expired. Call our office to get a new one.', code: 'ACTIVATION_EXPIRED' } }, { action: 'activation_failed', details: { reason: 'expired' } });
+    }
+    if (!verifyCode(cleanCode, account.activation_code_hash)) {
+      const attempts = (await client.query(
+        'UPDATE customer_portal_accounts SET activation_attempts = activation_attempts + 1, updated_at = NOW() WHERE id = $1 RETURNING activation_attempts',
+        [account.id])).rows[0].activation_attempts;
+      const left = Math.max(MAX_ACTIVATION_ATTEMPTS - attempts, 0);
+      if (left === 0) {
+        return fail(403, { error: { message: 'Too many wrong activation codes. Call our office to get a new activation code.', code: 'ACTIVATION_LOCKED' } }, { action: 'activation_locked', details: { attempts } });
+      }
+      return fail(400, { error: { message: `That activation code is not correct. ${left} attempt${left === 1 ? '' : 's'} left.`, code: 'ACTIVATION_CODE_INVALID', attempts_left: left } }, { action: 'activation_failed', details: { reason: 'wrong_code', attempts } });
+    }
+    const upd = await client.query(
+      `UPDATE customer_portal_accounts SET status = 'active', activated_at = NOW(), activation_code_hash = NULL, activation_expires_at = NULL,
+         activation_attempts = 0, failed_login_count = 0, locked_until = NULL, last_login_at = NOW(), updated_at = NOW()
+       WHERE id = $1 AND status = 'pending_activation' RETURNING token_version`, [account.id]);
+    await client.query('COMMIT'); committed = true;
+    await logPortalAudit({ portalAccountId: account.id, customerId: account.customer_id, action: 'account_activated', ipAddress: clientIp(req), details: { via: 'activation_code' } });
+    const token = issuePortalToken({ portalAccountId: account.id, customerId: account.customer_id, tokenVersion: upd.rows[0].token_version });
+    return res.json({ data: { token, customer: { id: account.customer_id, name: account.customer_name } } });
+  } catch (err) {
+    if (!committed) await client.query('ROLLBACK').catch(() => {});
+    return res.status(500).json({ error: { message: 'Activation failed.', code: 'INTERNAL' } });
+  } finally {
+    client.release();
   }
 });
 
@@ -318,8 +408,14 @@ router.put('/accounts/:id/enable', authenticateToken, requireRole('admin'), asyn
   const id = parseStrictId(req.params.id);
   if (id === null) return res.status(400).json({ error: { message: 'Invalid account id.', code: 'VALIDATION' } });
   try {
+    // Risk fix 10: a signup account that never entered its activation code
+    // goes back to 'pending_activation' (re-enabling must not bypass the
+    // call-back code). Existing / admin-created accounts become 'active'.
     const r = await pool.query(
-      `UPDATE customer_portal_accounts SET status = 'active', failed_login_count = 0, locked_until = NULL, updated_at = NOW() WHERE id = $1 RETURNING id, customer_id, status`,
+      `UPDATE customer_portal_accounts
+       SET status = CASE WHEN activated_at IS NULL AND activation_code_hash IS NOT NULL THEN 'pending_activation' ELSE 'active' END,
+           failed_login_count = 0, locked_until = NULL, updated_at = NOW()
+       WHERE id = $1 RETURNING id, customer_id, status`,
       [id]
     );
     if (r.rows.length === 0) return res.status(404).json({ error: { message: 'Portal account not found.', code: 'NOT_FOUND' } });
@@ -334,13 +430,71 @@ router.get('/accounts/by-customer/:customerId', authenticateToken, requireRole('
   const customerId = parseStrictId(req.params.customerId);
   if (customerId === null) return res.status(400).json({ error: { message: 'Invalid customer id.', code: 'VALIDATION' } });
   try {
+    // Zone scope (shared fail-closed helper): gudoomiye / zone accountant
+    // only for customers of their own district.
+    if (!(await customerInPortalStaffScope(req.user, customerId))) {
+      return res.status(403).json({ error: { message: 'You do not have access to this customer.', code: 'FORBIDDEN' } });
+    }
     const r = await pool.query(
-      `SELECT id, status, last_login_at, created_at FROM customer_portal_accounts WHERE customer_id = $1`,
+      `SELECT id, status, last_login_at, created_at, activated_at, activation_expires_at, activation_attempts, activation_code_hash IS NOT NULL AS has_code
+       FROM customer_portal_accounts WHERE customer_id = $1`,
       [customerId]
     );
-    return res.json({ data: r.rows[0] || null });
+    const a = r.rows[0];
+    if (!a) return res.json({ data: null });
+    const pending = a.status === 'pending_activation';
+    const state = pending ? activationState({ ...a, activation_code_hash: a.has_code ? 'x' : null }) : null;
+    return res.json({ data: {
+      id: a.id, status: a.status, last_login_at: a.last_login_at, created_at: a.created_at, activated_at: a.activated_at,
+      activation_expires_at: pending ? a.activation_expires_at : null,
+      activation_locked: state === 'locked', activation_expired: state === 'expired',
+    } });
   } catch (err) {
     return res.status(500).json({ error: { message: 'Failed to load portal account.', code: 'INTERNAL' } });
+  }
+});
+
+const PORTAL_STAFF_SCOPED_ROLES = ['gudoomiye', 'zone_accountant'];
+async function customerInPortalStaffScope(user, customerId) {
+  const s = await resolveZoneScope(user, { scopedRoles: PORTAL_STAFF_SCOPED_ROLES });
+  if (s.mode === 'all') return true;
+  if (s.mode === 'none') return false;
+  const c = await pool.query('SELECT zone_id FROM customers WHERE id = $1', [customerId]);
+  return !!c.rows[0] && c.rows[0].zone_id === s.zoneId;
+}
+
+// Risk fix 10 — issue a NEW activation code for a signup account still
+// waiting for activation (code lost, expired, or locked after 5 wrong
+// tries). The old code stops working; the attempts counter resets. Admin,
+// or the gudoomiye of the customer's district. Audited (never the code).
+router.post('/accounts/:id/activation-code', authenticateToken, requireRole('admin', 'gudoomiye'), async (req, res) => {
+  const id = parseStrictId(req.params.id);
+  if (id === null) return res.status(400).json({ error: { message: 'Invalid account id.', code: 'VALIDATION' } });
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const acct = (await client.query('SELECT id, customer_id, status, activation_attempts, activation_expires_at FROM customer_portal_accounts WHERE id = $1 FOR UPDATE', [id])).rows[0];
+    if (!acct) { await client.query('ROLLBACK'); return res.status(404).json({ error: { message: 'Portal account not found.', code: 'NOT_FOUND' } }); }
+    if (!(await customerInPortalStaffScope(req.user, acct.customer_id))) {
+      await client.query('ROLLBACK');
+      return res.status(403).json({ error: { message: 'You do not have access to this customer.', code: 'FORBIDDEN' } });
+    }
+    if (acct.status !== 'pending_activation') {
+      await client.query('ROLLBACK');
+      return res.status(409).json({ error: { message: 'This portal account is not waiting for activation.', code: 'NOT_PENDING_ACTIVATION' } });
+    }
+    const issued = await issueActivationCode(client, id);
+    await client.query('COMMIT');
+    await logAudit({ actorId: req.user.id, actorUsername: req.user.username, action: 'portal_account.activation_code_regenerated', entityType: 'customer_portal_account', entityId: id,
+      before: { activation_attempts: acct.activation_attempts, activation_expires_at: acct.activation_expires_at },
+      after: { customer_id: acct.customer_id, activation_expires_at: issued.expires_at } });
+    await logPortalAudit({ portalAccountId: id, customerId: acct.customer_id, action: 'activation_code_regenerated', ipAddress: clientIp(req), details: { by_staff_id: req.user.id } });
+    return res.json({ data: { id, status: 'pending_activation', activation_code: issued.code, activation_expires_at: issued.expires_at } });
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    return res.status(500).json({ error: { message: 'Failed to issue a new activation code.', code: 'INTERNAL' } });
+  } finally {
+    client.release();
   }
 });
 

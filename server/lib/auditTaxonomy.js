@@ -41,6 +41,7 @@ const TAXONOMY = {
   'customer.create':           { category: 'Customer', severity: 'INFO' },
   'customer_signup.approve':   { category: 'Customer', severity: 'INFO' },
   'customer_signup.reject':    { category: 'Customer', severity: 'INFO' },
+  'portal_account.activation_code_regenerated': { category: 'Customer', severity: 'WARNING' },
   'customer.update':           { category: 'Customer', severity: 'INFO' },
   'customer.status_change':    { category: 'Customer', severity: 'INFO' },
   'customer.number_change':    { category: 'Customer', severity: 'INFO' },

@@ -2189,6 +2189,41 @@ async function runMigrations() {
 
   await runCashoutV2Migrations();
   await runDebtsV2Migrations();
+  await runPortalActivationMigrations();
+}
+
+// ============================================================
+// Risk fix 10 — call-back activation code for portal signup accounts.
+// Additive and idempotent: four nullable / defaulted columns, and the
+// status CHECK gains 'pending_activation'. Existing accounts keep their
+// status and get NULL in the new columns (they are unaffected).
+// ============================================================
+async function runPortalActivationMigrations() {
+  await pool.query(`ALTER TABLE customer_portal_accounts ADD COLUMN IF NOT EXISTS activation_code_hash VARCHAR(255);`);
+  await pool.query(`ALTER TABLE customer_portal_accounts ADD COLUMN IF NOT EXISTS activation_expires_at TIMESTAMP;`);
+  await pool.query(`ALTER TABLE customer_portal_accounts ADD COLUMN IF NOT EXISTS activated_at TIMESTAMP;`);
+  await pool.query(`ALTER TABLE customer_portal_accounts ADD COLUMN IF NOT EXISTS activation_attempts INTEGER NOT NULL DEFAULT 0;`);
+  const cur = (await pool.query(
+    `SELECT pg_get_constraintdef(oid) AS def FROM pg_constraint WHERE conrelid = 'customer_portal_accounts'::regclass AND conname = 'customer_portal_accounts_status_check'`)).rows[0];
+  if (!cur || !cur.def.includes('pending_activation')) {
+    const c = await pool.connect();
+    try {
+      await c.query('BEGIN');
+      await c.query('LOCK TABLE customer_portal_accounts IN SHARE ROW EXCLUSIVE MODE');
+      const again = (await c.query(
+        `SELECT pg_get_constraintdef(oid) AS def FROM pg_constraint WHERE conrelid = 'customer_portal_accounts'::regclass AND conname = 'customer_portal_accounts_status_check'`)).rows[0];
+      if (!again || !again.def.includes('pending_activation')) {
+        await c.query('ALTER TABLE customer_portal_accounts DROP CONSTRAINT IF EXISTS customer_portal_accounts_status_check');
+        await c.query(`ALTER TABLE customer_portal_accounts ADD CONSTRAINT customer_portal_accounts_status_check CHECK (status IN ('active', 'disabled', 'pending_activation'))`);
+      }
+      await c.query('COMMIT');
+    } catch (e) {
+      await c.query('ROLLBACK').catch(() => {});
+      throw e;
+    } finally {
+      c.release();
+    }
+  }
 }
 
 // ============================================================

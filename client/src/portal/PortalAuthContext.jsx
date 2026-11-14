@@ -25,6 +25,21 @@ export function PortalAuthProvider({ children }) {
     }
   };
 
+  // Risk fix 10: first sign-in of an approved signup account — phone +
+  // password + the call-back activation code; on success it logs in.
+  const activate = async (phone, password, code) => {
+    setLoading(true);
+    try {
+      const res = await portalApiClient.post('/auth/activate', { phone, password, code });
+      portalApiClient.setToken(res.data.token);
+      localStorage.setItem(PORTAL_USER_KEY, JSON.stringify(res.data.customer));
+      setCustomer(res.data.customer);
+      return { success: true };
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const logout = () => {
     portalApiClient.clearToken();
     localStorage.removeItem(PORTAL_USER_KEY);
@@ -32,7 +47,7 @@ export function PortalAuthProvider({ children }) {
   };
 
   return (
-    <PortalAuthContext.Provider value={{ customer, login, logout, loading, isAuthenticated: !!customer }}>
+    <PortalAuthContext.Provider value={{ customer, login, activate, logout, loading, isAuthenticated: !!customer }}>
       {children}
     </PortalAuthContext.Provider>
   );
