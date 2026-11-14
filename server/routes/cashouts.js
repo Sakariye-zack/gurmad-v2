@@ -931,6 +931,32 @@ router.put('/:id/approve', authenticateToken, requireRole(...APPROVE_ROLES, 'hea
       await client.query('ROLLBACK');
       return res.status(400).json({ error: { message: 'Upload the signed cashout document before approving.', code: 'SIGNED_DOCUMENT_REQUIRED' } });
     }
+    // Statement gate (risk fix 7): a cashout containing MANUALLY recorded
+    // ZAAD/eDahab payments (gateway-confirmed ZAAD excluded) needs a
+    // merchant statement file attached before approval. Only an admin may
+    // approve without one, with an audited override_reason (>= 10 chars).
+    // Creation is never blocked by this; cashouts without manual electronic
+    // payments (and legacy rows without a breakdown) are unaffected.
+    let statementOverride = null;
+    if (needsStatement(cashout)) {
+      const st = await client.query(`SELECT 1 FROM cashout_attachments WHERE cashout_id = $1 AND kind = 'statement' AND voided_at IS NULL LIMIT 1`, [id]);
+      if (st.rows.length === 0) {
+        const overrideReason = typeof req.body?.override_reason === 'string' ? req.body.override_reason.trim() : '';
+        if (!overrideReason) {
+          await client.query('ROLLBACK');
+          return res.status(409).json({ error: { message: 'This cashout contains manually recorded ZAAD/eDahab payments — attach the merchant statement before approving.', code: 'STATEMENT_REQUIRED' } });
+        }
+        if (role !== 'admin') {
+          await client.query('ROLLBACK');
+          return res.status(403).json({ error: { message: 'Only an admin can approve a cashout without its merchant statement.', code: 'STATEMENT_OVERRIDE_ADMIN_ONLY' } });
+        }
+        if (overrideReason.length < 10) {
+          await client.query('ROLLBACK');
+          return res.status(400).json({ error: { message: 'override_reason must be at least 10 characters.', code: 'VALIDATION' } });
+        }
+        statementOverride = overrideReason.slice(0, 1000);
+      }
+    }
     // Re-check the double-counting guard under the cashier lock.
     if (await hasOverlappingCashout(cashout.cashier_id, cashout.period_start, cashout.period_end, client, id)) {
       await client.query('ROLLBACK');
@@ -942,11 +968,9 @@ router.put('/:id/approve', authenticateToken, requireRole(...APPROVE_ROLES, 'hea
     );
     await client.query('COMMIT');
     await logAudit({ actorId: req.user.id, actorUsername: req.user.username, action: 'cashout.approve', entityType: 'cashout', entityId: id, before: cashout, after: updated.rows[0] });
-    if (needsStatement(cashout)) {
-      const st = await pool.query(`SELECT COUNT(*)::int AS n FROM cashout_attachments WHERE cashout_id = $1 AND kind = 'statement' AND voided_at IS NULL`, [id]);
-      if (st.rows[0].n === 0) {
-        await logAudit({ actorId: req.user.id, actorUsername: req.user.username, action: 'cashout.statement_missing', entityType: 'cashout', entityId: id, before: null, after: { stage: 'approve' } });
-      }
+    if (statementOverride) {
+      await logAudit({ actorId: req.user.id, actorUsername: req.user.username, action: 'cashout.statement_override', entityType: 'cashout', entityId: id, before: null,
+        after: { stage: 'approve', override_reason: statementOverride, cashout_number: cashout.cashout_number } });
     }
     const { covered_payment_ids: _ids, ...out } = updated.rows[0];
     res.json({ data: out });

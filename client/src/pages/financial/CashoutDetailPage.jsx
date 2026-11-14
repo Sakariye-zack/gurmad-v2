@@ -55,8 +55,12 @@ export default function CashoutDetailPage() {
 
   // Why the approve button would be refused — shown before the user tries.
   const blockers = [];
+  // Statement gate (risk fix 7): manual ZAAD/eDahab payments need a merchant
+  // statement attached before approval (an admin may override with a reason).
+  const statementMissing = cashout.status === 'pending' && !!cashout.statement_required && !(cashout.statement_count > 0);
   if (cashout.status === 'pending') {
     if (!hasSigned) blockers.push(t('co2.blk.signed'));
+    if (statementMissing) blockers.push(t('rf.stmt.blocker'));
     if (cashout.needs_admin && !isAdmin) blockers.push(t('co2.blk.admin'));
     if (user && (cashout.created_by === user.id || cashout.head_of_cashiers_id === user.id)) blockers.push(t('co2.blk.preparer'));
     if (user && cashout.cashier_id === user.id) blockers.push(t('co2.blk.cashier'));
@@ -70,6 +74,14 @@ export default function CashoutDetailPage() {
   }
   async function handleApprove() {
     try { await approveMut.mutateAsync(); toast.success(t('fin.cashout_approved')); }
+    catch (err) { toast.error(err.message || t('common.somethingWrong')); }
+  }
+  // The statement may be the ONLY thing standing in the way for the admin
+  // override to be offered (every other rule still applies).
+  const overrideAvailable = isAdmin && statementMissing && blockers.length === 1;
+  async function handleOverrideApprove() {
+    if (reason.trim().length < 10) { toast.error(t('rf.stmt.overrideShort')); return; }
+    try { await approveMut.mutateAsync(reason.trim()); toast.success(t('fin.cashout_approved')); setModal(null); }
     catch (err) { toast.error(err.message || t('common.somethingWrong')); }
   }
   async function handleReject() {
@@ -121,9 +133,20 @@ export default function CashoutDetailPage() {
             <div className="co-actgroup">
               <span>{t('co2.act.approval')}</span>
               <div className="btns">
-                <Button icon={CheckCircle2} onClick={handleApprove} disabled={approveMut.isPending || blockers.length > 0}>{t('fin.approve')}</Button>
+                <Button icon={CheckCircle2} onClick={handleApprove} disabled={approveMut.isPending || blockers.length > 0}
+                  title={blockers.length > 0 ? blockers.join(' · ') : undefined}>{t('fin.approve')}</Button>
+                {overrideAvailable && (
+                  <Button variant="secondary" icon={ShieldCheck} onClick={() => open('override')}>{t('rf.stmt.override')}</Button>
+                )}
                 <Button variant="secondary" icon={XCircle} onClick={() => open('reject')}>{t('fin.reject')}</Button>
               </div>
+              {cashout.statement_required && (
+                <div className={statementMissing ? 'co-warn' : 'co-note'} style={{ marginTop: '6px', fontSize: '12px' }}>
+                  {statementMissing
+                    ? <><AlertTriangle size={12} style={{ verticalAlign: '-2px' }} /> {t('rf.stmt.required')}</>
+                    : <><Check size={12} style={{ verticalAlign: '-2px' }} /> {t('rf.stmt.attached')}</>}
+                </div>
+              )}
             </div>
           </RoleGate>
         )}
@@ -194,6 +217,13 @@ export default function CashoutDetailPage() {
       <ConfirmDialog open={modal === 'void'} onClose={() => setModal(null)} onConfirm={handleVoid} title={t('fin.void_this_cashout')} danger
         confirmLabel={t('fin.void_cashout')} isLoading={voidMut.isPending}
         message={<div><p style={{ margin: '0 0 8px' }}>{t('fin.only_allowed_before_approval_the')}</p><input className="co-input" value={reason} onChange={(e) => setReason(e.target.value)} placeholder={t('fin.reason_for_voiding')} /></div>} />
+      <ConfirmDialog open={modal === 'override'} onClose={() => setModal(null)} onConfirm={handleOverrideApprove} title={t('rf.stmt.overrideTitle')} danger
+        confirmLabel={t('rf.stmt.overrideConfirm')} isLoading={approveMut.isPending}
+        message={<div>
+          <p style={{ margin: '0 0 8px' }}>{t('rf.stmt.overrideBody')}</p>
+          <textarea className="co-input" rows={3} value={reason} onChange={(e) => setReason(e.target.value)} placeholder={t('rf.stmt.overrideReason')} style={{ width: '100%', boxSizing: 'border-box' }} />
+          {reason.trim().length > 0 && reason.trim().length < 10 && <div className="co-warn" style={{ marginTop: '4px', fontSize: '12px' }}>{t('rf.stmt.overrideShort')}</div>}
+        </div>} />
       {modal === 'upload' && <UploadAttachmentModal onClose={() => setModal(null)} cashoutId={id} />}
       {modal === 'statement' && <UploadAttachmentModal onClose={() => setModal(null)} cashoutId={id} initialType="merchant_statement" />}
       {modal === 'deposit' && <RecordDepositModal onClose={() => setModal(null)} cashout={cashout} />}
