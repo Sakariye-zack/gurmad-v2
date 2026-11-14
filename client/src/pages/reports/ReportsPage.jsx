@@ -6,6 +6,7 @@ import RoleGate from '../../components/RoleGate.jsx';
 import PrintLetterhead from '../../components/PrintLetterhead.jsx';
 import { useAuth } from '../../auth/AuthContext.jsx';
 import { useI18n } from '../../i18n/I18nContext.jsx';
+import MoneyReceivedNote from '../../components/MoneyReceivedNote.jsx';
 import { fmtMoney } from '../../lib/money.js';
 import {
   useExecutiveSummary, useCollectorPerformance, useZonePerformance, useTruckPerformance,
@@ -160,6 +161,7 @@ function OverviewTab({ period, customStart, customEnd }) {
           <StatCard label="Debt" value={`$${s.revenue.debt.toFixed(2)}`} accent="var(--danger)" />
         </div>
       )}
+      {s.revenue && <MoneyReceivedNote style={{ marginTop: '10px' }} />}
     </div>
   );
 }
@@ -430,11 +432,14 @@ function RevenueTab({ period, customStart, customEnd }) {
   const r = data?.data;
   if (!r) return null;
   return (
-    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '16px' }}>
-      <StatCard label="Collected Revenue" value={`$${r.collected.toFixed(2)}`} accent="var(--success)" />
-      <StatCard label="Payments" value={r.paymentCount} />
-      <StatCard label="Outstanding" value={`$${r.outstanding.toFixed(2)}`} accent="var(--warning)" />
-      <StatCard label="Debt" value={`$${r.debt.toFixed(2)}`} accent="var(--danger)" />
+    <div>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '16px' }}>
+        <StatCard label="Collected Revenue" value={`$${r.collected.toFixed(2)}`} accent="var(--success)" />
+        <StatCard label="Payments" value={r.paymentCount} />
+        <StatCard label="Outstanding" value={`$${r.outstanding.toFixed(2)}`} accent="var(--warning)" />
+        <StatCard label="Debt" value={`$${r.debt.toFixed(2)}`} accent="var(--danger)" />
+      </div>
+      <MoneyReceivedNote style={{ marginTop: '10px' }} />
     </div>
   );
 }

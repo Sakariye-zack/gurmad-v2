@@ -2,6 +2,7 @@ const { pool } = require('../db');
 const { getCurrentExchangeRate } = require('./financialCalculations');
 const { haversineMeters } = require('./geo');
 const ct = require('./companyTime');
+const { RECEIVED_SQL, DEBT_MARKED_SQL } = require('./moneyReceived');
 
 // Module 8 — Reports. The ONE shared aggregation/calculation module for
 // every reporting figure in V2 — Reports today, a future Dashboard later
@@ -71,11 +72,14 @@ async function getRevenueForPeriod({ zoneId = null, cashierId = null, periodStar
   // — including one a later debt collection converted (reversed with
   // converted_by_payment_id) and excluding the leftover row a conversion
   // re-records — so a conversion never changes any period's figures.
+  // Risk fix 6: "collected" and "debt-marked" are the shared definitions
+  // (lib/moneyReceived.js), identical to the Transactions summary.
   const revenueRes = await client.query(
-    `SELECT COALESCE(SUM(p.amount_usd) FILTER (WHERE p.status = 'recorded' AND p.method <> 'debt'), 0) AS collected,
-            (COUNT(*) FILTER (WHERE p.status = 'recorded' AND p.method <> 'debt'))::int AS payment_count,
-            COALESCE(SUM(p.amount_usd) FILTER (WHERE p.method = 'debt' AND p.leftover_of_payment_id IS NULL
-                     AND (p.status = 'recorded' OR p.converted_by_payment_id IS NOT NULL)), 0) AS debt_marked
+    `SELECT COALESCE(SUM(p.amount_usd) FILTER (WHERE ${RECEIVED_SQL('p')}), 0) AS collected,
+            (COUNT(*) FILTER (WHERE ${RECEIVED_SQL('p')}))::int AS payment_count,
+            COALESCE(SUM(p.amount) FILTER (WHERE ${RECEIVED_SQL('p')} AND p.currency <> 'SLSH'), 0) AS collected_usd_native,
+            COALESCE(SUM(p.amount) FILTER (WHERE ${RECEIVED_SQL('p')} AND p.currency = 'SLSH'), 0) AS collected_slsh_native,
+            COALESCE(SUM(p.amount_usd) FILTER (WHERE ${DEBT_MARKED_SQL('p')}), 0) AS debt_marked
      FROM payments p LEFT JOIN invoices i ON p.invoice_id = i.id LEFT JOIN debts pd ON pd.id = p.debt_id
      JOIN customers c ON c.id = COALESCE(i.customer_id, pd.customer_id)
      WHERE p.created_at >= $1 AND p.created_at < $2${zoneClause}${cashierClause}`,
@@ -111,6 +115,7 @@ async function getRevenueForPeriod({ zoneId = null, cashierId = null, periodStar
   );
   return {
     collected: parseFloat(revenueRes.rows[0].collected),
+    collectedByCurrency: { USD: parseFloat(revenueRes.rows[0].collected_usd_native), SLSH: parseFloat(revenueRes.rows[0].collected_slsh_native) },
     paymentCount: revenueRes.rows[0].payment_count,
     debtMarked: parseFloat(revenueRes.rows[0].debt_marked),
     outstanding: parseFloat(outstandingRes.rows[0].outstanding),
@@ -465,7 +470,8 @@ async function getPaymentsSummary({ zoneId = null, cashierId = null, periodStart
   if (cashierId) { params.push(cashierId); clauses.push(`p.cashier_id = $${params.length}`); }
   params.push(limit, offset);
   const res = await client.query(
-    `SELECT p.id, p.amount, p.currency, p.amount_usd, p.method, p.status, p.created_at, COALESCE(i.invoice_number, 'Debt #' || p.debt_id) AS invoice_number, p.debt_id, c.name AS customer_name
+    `SELECT p.id, p.amount, p.currency, p.amount_usd, p.method, p.status, p.created_at, COALESCE(i.invoice_number, 'Debt #' || p.debt_id) AS invoice_number, p.debt_id, c.name AS customer_name,
+            ${RECEIVED_SQL('p')} AS counts_as_received, ${DEBT_MARKED_SQL('p')} AS debt_marked
      FROM payments p LEFT JOIN invoices i ON p.invoice_id = i.id LEFT JOIN debts pd ON pd.id = p.debt_id
      JOIN customers c ON c.id = COALESCE(i.customer_id, pd.customer_id)
      WHERE ${clauses.join(' AND ')} ORDER BY p.created_at DESC LIMIT $${params.length - 1} OFFSET $${params.length}`,

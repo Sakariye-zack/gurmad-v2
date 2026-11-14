@@ -121,11 +121,11 @@ const curOf = (c) => (c === 'SLSH' ? 'SLSH' : 'USD');
 // shillings" method: it is physical cash, bucketed by the payment's own
 // currency. 'debt' moves an invoice into a receivable — no money changed
 // hands — so it never lands in a cash/electronic bucket (reported apart).
-function bucketForMethod(method) {
-  if (method === 'zaad' || method === 'edahab') return method;
-  if (method === 'cash' || method === 'slsh') return 'cash';
-  return null;
-}
+// Risk fix 6: the ONE definition lives in lib/moneyReceived.js (shared with
+// Transactions / Reports); the cash + electronic buckets of a cashout are
+// exactly the money-received rows of its covered payments. The legacy
+// expected_amount (which also counts debt-marked rows) is unchanged.
+const { bucketForMethod } = require('./moneyReceived');
 
 async function getCashoutControls(client = pool) {
   const r = await client.query('SELECT cashout_tolerance_usd, cashout_admin_threshold_usd FROM company_settings WHERE id = 1');
