@@ -7,6 +7,7 @@ import { useAuth } from '../auth/AuthContext.jsx';
 import { useCurrentZone } from '../hooks/useCurrentZone.js';
 import { useDashboardSummary, useOperationsToday, useSetupHealth } from '../hooks/useDashboard.js';
 import { useI18n } from '../i18n/I18nContext.jsx';
+import MoneyIntegrityCard from './MoneyIntegrityCard.jsx';
 
 // Module 9 — Dashboard. Composition + presentation ONLY: every figure
 // here comes from the already-computed /v2/dashboard/summary response,
@@ -33,6 +34,7 @@ export default function Dashboard() {
         }
       />
 
+      {role === 'admin' && <MoneyIntegrityCard navigate={navigate} />}
       {(role === 'admin' || role === 'gudoomiye') && <OperationsToday navigate={navigate} />}
       {(role === 'admin' || role === 'gudoomiye') && <SetupChecklist navigate={navigate} />}
 

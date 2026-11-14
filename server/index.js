@@ -182,6 +182,7 @@ app.use('/api/v2/master-data', masterDataImportExportRouter);
 app.use('/api/v2/search', searchRouter);
 app.use('/api/v2/backups', backupsRouter);
 app.use('/api/v2/debt-suspensions', require('./routes/debtSuspensions'));
+app.use('/api/v2/admin/integrity', require('./routes/integrity'));
 
 // Consistent error fallback for anything that slips past a route's own handling.
 app.use((err, req, res, next) => {
@@ -241,6 +242,7 @@ runMigrations()
       require('./lib/fleetMonitor').startMonitor();
       require('./lib/debtSuspension').startMonitor();
       require('./lib/cashoutMonitor').startMonitor();
+      require('./lib/moneyIntegrity').startMonitor();
       // Pending portal ZAAD attempts left over from a crash/restart -> unknown + admin alert.
       require('./routes/customerPortal').sweepStaleZaadAttempts().catch((e) => console.error('zaad stale sweep failed:', e && e.message));
     });

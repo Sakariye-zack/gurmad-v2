@@ -1,0 +1,324 @@
+const crypto = require('crypto');
+const { pool } = require('../db');
+const { EPSILON } = require('./financialCalculations');
+const { requiredDeposit } = require('./cashoutCalculations');
+
+// Money integrity checker (risk fix 8). READ-ONLY consistency checks over the
+// money tables. Every check returns violations { check, entity, id, message,
+// link, data }; nothing here ever writes a money row. runIntegrityChecks()
+// runs all of them and returns { ok, count, violations, checks, hash,
+// checked_at }. The hash is over the sorted violation keys (check + entity +
+// id) so the daily monitor can notify only when the SET changes.
+//
+// Tolerances: USD EPSILON (0.005, the Paid/Partial rule); SLSH 0.5 (whole
+// shillings). A violation is a fact to look at, not an automatic error —
+// e.g. legacy data from before a fix may show up and be explained.
+
+const TOL = { USD: EPSILON, SLSH: 0.5 };
+const tolOf = (cur) => (cur === 'SLSH' ? TOL.SLSH : TOL.USD);
+const n = (x) => (x === null || x === undefined ? null : Number(x));
+const r2 = (x) => Math.round(Number(x) * 100) / 100;
+const MAX_PER_CHECK = 200;
+
+// Paid in the invoice's own currency — same expression as
+// financialCalculations.paidInInvoiceCurrency / getInvoiceBalancesBulk
+// (frozen amount_invoice_currency, legacy fallback at the payment's own rate,
+// else the current rate $1).
+const PAID_IN_INVOICE_CUR = `CASE WHEN i.currency = 'SLSH'
+  THEN COALESCE(p.amount_invoice_currency, CASE WHEN p.currency = 'SLSH' THEN p.amount ELSE p.amount_usd * COALESCE(er.rate, $1::numeric) END)
+  ELSE p.amount_usd END`;
+
+async function currentRate(db) {
+  const r = await db.query('SELECT rate FROM exchange_rates WHERE effective_from <= NOW() ORDER BY effective_from DESC LIMIT 1');
+  return r.rows[0] ? Number(r.rows[0].rate) : null;
+}
+
+// (1) A payment targets exactly one of invoice / standalone debt.
+async function checkPaymentTargets(db) {
+  const r = await db.query(
+    `SELECT id, invoice_id, debt_id FROM payments WHERE (invoice_id IS NULL) = (debt_id IS NULL) ORDER BY id LIMIT ${MAX_PER_CHECK}`);
+  return r.rows.map((p) => ({
+    check: 'payment_target', entity: 'payment', id: p.id,
+    message: p.invoice_id === null ? `Payment #${p.id} targets neither an invoice nor a debt.` : `Payment #${p.id} targets both invoice #${p.invoice_id} and debt #${p.debt_id}.`,
+    link: '/financial/transactions', data: { invoice_id: p.invoice_id, debt_id: p.debt_id },
+  }));
+}
+
+// (2) Per invoice: recorded payments (incl. debt-marked) in the invoice's
+// currency never exceed its net total, and the stored status matches the
+// balance (paid / partial / unpaid; voided is left alone).
+async function checkInvoices(db, rate) {
+  const r = await db.query(
+    `SELECT i.id, i.invoice_number, i.status, CASE WHEN i.currency = 'SLSH' THEN 'SLSH' ELSE 'USD' END AS currency,
+            (i.invoice_total - i.discount_amount) AS net,
+            COALESCE(SUM(${PAID_IN_INVOICE_CUR}) FILTER (WHERE p.id IS NOT NULL), 0) AS paid
+     FROM invoices i
+     LEFT JOIN payments p ON p.invoice_id = i.id AND p.status = 'recorded'
+     LEFT JOIN exchange_rates er ON er.id = p.exchange_rate_id
+     GROUP BY i.id`, [rate]);
+  const out = [];
+  for (const i of r.rows) {
+    const net = Number(i.net); const paid = Number(i.paid); const tol = tolOf(i.currency);
+    if (paid > net + tol) {
+      out.push({ check: 'invoice_overpaid', entity: 'invoice', id: i.id, link: `/financial/invoices/${i.id}`,
+        message: `Invoice ${i.invoice_number}: recorded payments ${r2(paid)} ${i.currency} exceed its net total ${r2(net)}.`, data: { net, paid, currency: i.currency } });
+    }
+    if (i.status === 'voided') continue;
+    // Same rule as recalculateInvoiceStatus (EPSILON in invoice currency).
+    const expected = paid >= net - EPSILON ? 'paid' : (paid > EPSILON ? 'partial' : 'unpaid');
+    if (expected !== i.status) {
+      out.push({ check: 'invoice_status', entity: 'invoice', id: i.id, link: `/financial/invoices/${i.id}`,
+        message: `Invoice ${i.invoice_number} is '${i.status}' but its balance says '${expected}' (paid ${r2(paid)} of ${r2(net)} ${i.currency}).`, data: { status: i.status, expected, net, paid } });
+    }
+  }
+  return out.slice(0, MAX_PER_CHECK * 2);
+}
+
+// (3) Auto debts mirror the invoice's TRUE outstanding (debt-marked rows
+// excluded): an unpaid auto debt must equal it (EPSILON, in the invoice
+// currency), there is none on a voided invoice or once the true outstanding
+// is zero, and an invoice has at most one unpaid auto debt.
+async function checkAutoDebts(db, rate) {
+  const r = await db.query(
+    `SELECT d.id, d.amount, CASE WHEN d.currency = 'SLSH' THEN 'SLSH' ELSE 'USD' END AS debt_currency, d.invoice_id,
+            i.invoice_number, i.status AS invoice_status, CASE WHEN i.currency = 'SLSH' THEN 'SLSH' ELSE 'USD' END AS currency,
+            (i.invoice_total - i.discount_amount) - COALESCE((
+              SELECT SUM(${PAID_IN_INVOICE_CUR}) FROM payments p LEFT JOIN exchange_rates er ON er.id = p.exchange_rate_id
+              WHERE p.invoice_id = i.id AND p.status = 'recorded' AND p.method <> 'debt'), 0) AS true_outstanding,
+            COUNT(*) OVER (PARTITION BY d.invoice_id) AS siblings
+     FROM debts d JOIN invoices i ON i.id = d.invoice_id
+     WHERE d.source = 'auto_invoice' AND d.status = 'unpaid'
+     ORDER BY d.id`, [rate]);
+  const out = [];
+  for (const d of r.rows) {
+    const base = { entity: 'debt', id: d.id, link: `/financial/invoices/${d.invoice_id}` };
+    const trueOut = Number(d.true_outstanding);
+    if (d.invoice_status === 'voided') {
+      out.push({ ...base, check: 'auto_debt', message: `Unpaid auto debt #${d.id} on voided invoice ${d.invoice_number}.`, data: { invoice_id: d.invoice_id } });
+      continue;
+    }
+    if (Number(d.siblings) > 1) {
+      out.push({ ...base, check: 'auto_debt', message: `Invoice ${d.invoice_number} has ${d.siblings} unpaid auto debts (expected one).`, data: { invoice_id: d.invoice_id } });
+    }
+    if (trueOut <= EPSILON) {
+      out.push({ ...base, check: 'auto_debt', message: `Unpaid auto debt #${d.id} on invoice ${d.invoice_number}, which is fully paid in real money.`, data: { amount: Number(d.amount), true_outstanding: trueOut } });
+    } else if (Math.abs(Number(d.amount) - trueOut) > tolOf(d.currency) || d.debt_currency !== d.currency) {
+      out.push({ ...base, check: 'auto_debt', message: `Auto debt #${d.id} is ${r2(d.amount)} ${d.debt_currency} but invoice ${d.invoice_number}'s true outstanding is ${r2(trueOut)} ${d.currency}.`, data: { amount: Number(d.amount), true_outstanding: trueOut } });
+    }
+  }
+  return out.slice(0, MAX_PER_CHECK);
+}
+
+// (4) Standalone debts: paid + remaining = amount (never overpaid), and the
+// status agrees (unpaid while something remains, paid once nothing does).
+async function checkStandaloneDebts(db) {
+  const r = await db.query(
+    `SELECT d.id, d.amount, d.status, CASE WHEN d.currency = 'SLSH' THEN 'SLSH' ELSE 'USD' END AS currency, d.customer_id,
+            COALESCE((SELECT SUM(p.amount_debt_currency) FROM payments p WHERE p.debt_id = d.id AND p.status = 'recorded'), 0) AS paid
+     FROM debts d WHERE d.invoice_id IS NULL ORDER BY d.id`);
+  const out = [];
+  for (const d of r.rows) {
+    const amount = Number(d.amount); const paid = Number(d.paid); const tol = tolOf(d.currency);
+    const remaining = Math.max(amount - paid, 0);
+    const base = { check: 'standalone_debt', entity: 'debt', id: d.id, link: `/customers/${d.customer_id}`, data: { amount, paid, remaining, status: d.status } };
+    if (paid > amount + tol) out.push({ ...base, message: `Debt #${d.id}: payments ${r2(paid)} exceed the debt ${r2(amount)} ${d.currency}.` });
+    else if (d.status === 'unpaid' && remaining <= tol && paid > 0) out.push({ ...base, message: `Debt #${d.id} is fully paid (${r2(paid)} ${d.currency}) but still 'unpaid'.` });
+    else if (d.status === 'paid' && remaining > tol) out.push({ ...base, message: `Debt #${d.id} is 'paid' but ${r2(remaining)} ${d.currency} remains.` });
+  }
+  return out.slice(0, MAX_PER_CHECK);
+}
+
+// (5) Cashouts: a non-void cashout's stored expected_amount equals the
+// recomputation from its covered_payment_ids (same SUM(amount_usd) over the
+// exact ids as computeExpectedForPeriod); no payment is covered by two live
+// (pending / approved) cashouts.
+async function checkCashouts(db) {
+  const out = [];
+  const r = await db.query(
+    `SELECT co.id, co.cashout_number, co.expected_amount,
+            (SELECT COALESCE(SUM(p.amount_usd), 0) FROM payments p WHERE p.id = ANY(co.covered_payment_ids)) AS recomputed,
+            (SELECT COUNT(*) FROM payments p WHERE p.id = ANY(co.covered_payment_ids))::int AS found,
+            cardinality(co.covered_payment_ids) AS covered
+     FROM cashouts co WHERE co.status <> 'voided' AND co.covered_payment_ids IS NOT NULL ORDER BY co.id`);
+  for (const c of r.rows) {
+    if (Math.abs(Number(c.expected_amount) - Number(c.recomputed)) > TOL.USD || c.found !== c.covered) {
+      out.push({ check: 'cashout_expected', entity: 'cashout', id: c.id, link: `/financial/cashouts/${c.id}`,
+        message: `Cashout ${c.cashout_number}: stored expected ${r2(c.expected_amount)} USD, recomputed from its ${c.covered} covered payments ${r2(c.recomputed)} USD${c.found !== c.covered ? ` (${c.covered - c.found} payment ids missing)` : ''}.`,
+        data: { expected: Number(c.expected_amount), recomputed: Number(c.recomputed) } });
+    }
+  }
+  const d = await db.query(
+    `SELECT x.pid, array_agg(x.id ORDER BY x.id) AS cashout_ids, array_agg(x.cashout_number ORDER BY x.id) AS numbers
+     FROM (SELECT co.id, co.cashout_number, unnest(co.covered_payment_ids) AS pid FROM cashouts co
+           WHERE co.status IN ('pending', 'approved') AND co.covered_payment_ids IS NOT NULL) x
+     GROUP BY x.pid HAVING COUNT(DISTINCT x.id) > 1 ORDER BY x.pid LIMIT ${MAX_PER_CHECK}`);
+  for (const p of d.rows) {
+    out.push({ check: 'cashout_double_cover', entity: 'payment', id: p.pid, link: `/financial/cashouts/${p.cashout_ids[0]}`,
+      message: `Payment #${p.pid} is covered by ${p.cashout_ids.length} live cashouts (${p.numbers.join(', ')}).`, data: { cashout_ids: p.cashout_ids } });
+  }
+  return out;
+}
+
+// (6) Debt conversion links: converted_by_payment_id points to an existing,
+// recorded, real (non-debt) payment; a leftover row's parent exists.
+async function checkConversionLinks(db) {
+  const r = await db.query(
+    `SELECT p.id, 'converted' AS kind, p.converted_by_payment_id AS ref, t.status AS ref_status, t.method AS ref_method, (t.id IS NULL) AS missing
+     FROM payments p LEFT JOIN payments t ON t.id = p.converted_by_payment_id
+     WHERE p.converted_by_payment_id IS NOT NULL AND (t.id IS NULL OR t.status <> 'recorded' OR t.method = 'debt')
+     UNION ALL
+     SELECT p.id, 'leftover', p.leftover_of_payment_id, t.status, t.method, (t.id IS NULL)
+     FROM payments p LEFT JOIN payments t ON t.id = p.leftover_of_payment_id
+     WHERE p.leftover_of_payment_id IS NOT NULL AND t.id IS NULL
+     ORDER BY 1 LIMIT ${MAX_PER_CHECK}`);
+  return r.rows.map((x) => ({
+    check: 'conversion_link', entity: 'payment', id: x.id, link: '/financial/transactions',
+    message: x.kind === 'converted'
+      ? (x.missing ? `Payment #${x.id} was converted by payment #${x.ref}, which does not exist.` : `Payment #${x.id} was converted by payment #${x.ref}, which is ${x.ref_status}${x.ref_method === 'debt' ? ' and debt-marked' : ''} (expected a recorded real payment).`)
+      : `Leftover payment #${x.id} points to parent payment #${x.ref}, which does not exist.`,
+    data: { kind: x.kind, ref: x.ref },
+  }));
+}
+
+// (7) ZAAD attempts not resolved: 'pending' for more than 10 minutes, or an
+// 'unknown' / 'reconciliation_required' outcome nobody has resolved.
+async function checkZaadAttempts(db) {
+  const r = await db.query(
+    `SELECT id, invoice_id, status, source, created_at, transaction_id FROM portal_zaad_attempts
+     WHERE (status = 'pending' AND created_at < NOW() - INTERVAL '10 minutes') OR status IN ('unknown', 'reconciliation_required')
+     ORDER BY id LIMIT ${MAX_PER_CHECK}`);
+  return r.rows.map((a) => ({
+    check: 'zaad_stuck', entity: 'zaad_attempt', id: a.id, link: `/financial/invoices/${a.invoice_id}`,
+    message: a.status === 'pending'
+      ? `ZAAD attempt #${a.id} (${a.source}) has been pending since ${new Date(a.created_at).toISOString()}.`
+      : `ZAAD attempt #${a.id} (${a.source}) is '${a.status}'${a.transaction_id ? ` (transaction ${a.transaction_id})` : ''} and needs resolving.`,
+    data: { status: a.status, invoice_id: a.invoice_id },
+  }));
+}
+
+// (8) Deposits: verified deposits never exceed the cash approved for deposit
+// (per currency; a deposit on a cashout that is not approved is flagged too).
+async function checkDeposits(db) {
+  const r = await db.query(
+    `SELECT co.id, co.cashout_number, co.status, co.breakdown, co.cash_amount, co.slsh_amount, co.deposit_exempt,
+            (SELECT er.rate FROM exchange_rates er WHERE er.effective_from <= co.created_at ORDER BY er.effective_from DESC LIMIT 1) AS legacy_rate,
+            COALESCE(SUM(dp.amount) FILTER (WHERE dp.currency = 'USD'), 0) AS usd,
+            COALESCE(SUM(dp.amount) FILTER (WHERE dp.currency = 'SLSH'), 0) AS slsh
+     FROM cashouts co JOIN cashout_deposits dp ON dp.cashout_id = co.id AND dp.verified_at IS NOT NULL AND dp.voided_at IS NULL
+     GROUP BY co.id ORDER BY co.id`);
+  const out = [];
+  for (const c of r.rows) {
+    const link = `/financial/cashouts/${c.id}`;
+    if (c.status !== 'approved') {
+      out.push({ check: 'deposit_excess', entity: 'cashout', id: c.id, link, message: `Cashout ${c.cashout_number} is '${c.status}' but has verified deposits.`, data: { status: c.status } });
+      continue;
+    }
+    const req = requiredDeposit(c, n(c.legacy_rate));
+    if (req.exempt) continue;
+    for (const cur of ['USD', 'SLSH']) {
+      const dep = Number(cur === 'USD' ? c.usd : c.slsh);
+      if (cur === 'SLSH' && req.slsh_unvalued) continue;
+      if (dep > Number(req[cur] || 0) + tolOf(cur)) {
+        out.push({ check: 'deposit_excess', entity: 'cashout', id: c.id, link,
+          message: `Cashout ${c.cashout_number}: verified ${cur} deposits ${r2(dep)} exceed the approved cash ${r2(req[cur] || 0)} ${cur}.`, data: { currency: cur, deposited: dep, approved_cash: Number(req[cur] || 0) } });
+      }
+    }
+  }
+  return out.slice(0, MAX_PER_CHECK);
+}
+
+const CHECKS = [
+  ['payment_target', checkPaymentTargets],
+  ['invoices', checkInvoices],
+  ['auto_debt', checkAutoDebts],
+  ['standalone_debt', checkStandaloneDebts],
+  ['cashouts', checkCashouts],
+  ['conversion_link', checkConversionLinks],
+  ['zaad_stuck', checkZaadAttempts],
+  ['deposit_excess', checkDeposits],
+];
+
+function violationKey(v) { return `${v.check}:${v.entity}:${v.id}`; }
+function hashViolations(violations) {
+  const keys = violations.map(violationKey).sort();
+  return crypto.createHash('sha256').update(keys.join('\n')).digest('hex');
+}
+
+async function runIntegrityChecks(db = pool) {
+  const rate = await currentRate(db);
+  const violations = [];
+  const checks = {};
+  for (const [name, fn] of CHECKS) {
+    const t0 = Date.now();
+    try {
+      const v = await fn(db, rate);
+      violations.push(...v);
+      checks[name] = { ok: true, count: v.length, ms: Date.now() - t0 };
+    } catch (e) {
+      // A check that cannot run is itself reported (never silently "OK").
+      checks[name] = { ok: false, error: e.message, ms: Date.now() - t0 };
+      violations.push({ check: 'checker_error', entity: 'check', id: name, message: `Integrity check '${name}' failed to run: ${e.message}`, link: null, data: null });
+    }
+  }
+  return { ok: violations.length === 0, count: violations.length, violations, checks, hash: hashViolations(violations), checked_at: new Date().toISOString() };
+}
+
+// ---- stored state + daily monitor ----
+
+// Runs every check and stores the result as the latest run.
+async function runAndStore(db = pool) {
+  const result = await runIntegrityChecks(db);
+  await db.query(
+    `INSERT INTO money_integrity_state (id, last_run_at, last_hash, last_count, last_result) VALUES (1, NOW(), $1, $2, $3)
+     ON CONFLICT (id) DO UPDATE SET last_run_at = EXCLUDED.last_run_at, last_hash = EXCLUDED.last_hash, last_count = EXCLUDED.last_count, last_result = EXCLUDED.last_result`,
+    [result.hash, result.count, JSON.stringify(result)]);
+  return result;
+}
+
+async function latestStored(db = pool) {
+  const r = await db.query('SELECT last_result FROM money_integrity_state WHERE id = 1');
+  return r.rows[0] && r.rows[0].last_result ? r.rows[0].last_result : null;
+}
+
+// One monitor tick: run, store, and notify every active admin ONLY when the
+// violation set differs from the one they were last notified about (hash
+// dedupe). The very first run with no violations notifies nobody.
+// Returns { result, notified }.
+async function checkAndNotify(db = pool) {
+  const { createStaffNotification, logNotificationFailure } = require('./staffNotifications');
+  const result = await runAndStore(db);
+  const prev = (await db.query('SELECT notified_hash FROM money_integrity_state WHERE id = 1')).rows[0];
+  const prevHash = prev ? prev.notified_hash : null;
+  const cleanHash = hashViolations([]);
+  if (result.hash === (prevHash || cleanHash)) return { result, notified: 0 };
+  let notified = 0;
+  const admins = (await db.query(`SELECT id FROM v2_users WHERE is_active = TRUE AND role = 'admin' ORDER BY id`)).rows;
+  const title = result.count === 0 ? 'Money integrity: all checks pass again' : `Money integrity: ${result.count} issue${result.count === 1 ? '' : 's'} found`;
+  const byCheck = {};
+  for (const v of result.violations) byCheck[v.check] = (byCheck[v.check] || 0) + 1;
+  const body = result.count === 0 ? 'Every money integrity check passes.' : Object.entries(byCheck).map(([k, c]) => `${k}: ${c}`).join(', ');
+  for (const a of admins) {
+    try { await createStaffNotification({ recipientId: a.id, eventType: 'money.integrity', title, body, entityType: 'money_integrity', entityId: null }, db); notified += 1; } catch (e) { logNotificationFailure('money.integrity', e); }
+  }
+  if (admins.length === 0 || notified > 0) {
+    await db.query('UPDATE money_integrity_state SET notified_hash = $1, notified_at = NOW() WHERE id = 1', [result.hash]);
+  }
+  return { result, notified };
+}
+
+// Daily. Disabled with INTEGRITY_MONITOR=off (the test suite drives
+// checkAndNotify itself).
+function startMonitor() {
+  if (process.env.INTEGRITY_MONITOR === 'off') return null;
+  const safe = () => checkAndNotify().catch((e) => console.error('money integrity monitor failed:', e && e.message));
+  const first = setTimeout(safe, 5 * 60 * 1000);
+  const timer = setInterval(safe, 24 * 60 * 60 * 1000);
+  if (first.unref) first.unref();
+  if (timer.unref) timer.unref();
+  return { first, timer };
+}
+
+module.exports = {
+  runIntegrityChecks, runAndStore, latestStored, checkAndNotify, startMonitor, hashViolations, violationKey,
+  checkPaymentTargets, checkInvoices, checkAutoDebts, checkStandaloneDebts, checkCashouts, checkConversionLinks, checkZaadAttempts, checkDeposits,
+};

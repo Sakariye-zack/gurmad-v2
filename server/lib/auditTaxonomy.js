@@ -112,6 +112,7 @@ const TAXONOMY = {
   'cashout.deposit_create':      { category: 'Financial', severity: 'INFO' },
   'cashout.statement_missing':   { category: 'Financial', severity: 'WARNING' },
   'cashout.statement_override':  { category: 'Financial', severity: 'WARNING' },
+  'money_integrity.run':         { category: 'Financial', severity: 'INFO' },
   'cashout_shortage.cancel':     { category: 'Financial', severity: 'INFO' },
   'cashout.deposit_verify':      { category: 'Financial', severity: 'INFO' },
   'cashout.deposit_void':        { category: 'Financial', severity: 'WARNING' },

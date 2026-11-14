@@ -2192,6 +2192,24 @@ async function runMigrations() {
   await runCashoutV2Migrations();
   await runDebtsV2Migrations();
   await runPortalActivationMigrations();
+  await runMoneyIntegrityMigrations();
+}
+
+// Risk fix 8 — money integrity checker: one state row with the latest run
+// and the hash of the violation set the admins were last told about (the
+// daily monitor notifies only when that set changes). Additive, idempotent.
+async function runMoneyIntegrityMigrations() {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS money_integrity_state (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      last_run_at TIMESTAMP,
+      last_hash VARCHAR(64),
+      last_count INTEGER,
+      last_result JSONB,
+      notified_hash VARCHAR(64),
+      notified_at TIMESTAMP
+    );
+  `);
 }
 
 // ============================================================
