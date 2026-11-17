@@ -7,7 +7,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const bcrypt = require('bcrypt');
-const { api, db, setupWorld, createInvoice, insertUser, tokenFor, PASSWORD } = require('./helpers');
+const { api, db, setupWorld, createInvoice, insertUser, tokenFor, freeMagicPhone, PASSWORD } = require('./helpers');
 const mr = require('../lib/moneyReceived');
 
 const close = (a, b, eps = 0.0001) => Math.abs(Number(a) - Number(b)) <= eps;
@@ -78,7 +78,7 @@ test('one fixture, one figure: Transactions == Reports == Dashboard == cashout b
   const col = await api('POST', `/debts/${debt.data.id}/collect`, { token: cashier, body: { amount: 6, currency: 'USD', method: 'cash' } });
   assert.equal(col.status, 201, JSON.stringify(col.body));
   // customer portal ZAAD (stubbed gateway; magic phone 069901xxxx approves)
-  const pc = await mkCust(`069901${tag.slice(-4)}`);
+  const pc = await mkCust(await freeMagicPhone('01'));
   await db.query(`INSERT INTO customer_portal_accounts (customer_id, password_hash, status) VALUES ($1,$2,'active')`, [pc.id, await bcrypt.hash(PASSWORD, 4)]);
   const login = await api('POST', '/customer-portal/auth/login', { body: { phone: pc.phone, password: PASSWORD } });
   assert.equal(login.status, 200, JSON.stringify(login.body));

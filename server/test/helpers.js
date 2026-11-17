@@ -93,4 +93,17 @@ async function createInvoice(token, customer, total) {
   return r.data;
 }
 
-module.exports = { api, db, insertUser, login, tokenFor, setupWorld, createInvoice, PASSWORD };
+// A stub-gateway magic phone (0699<kind>xxxx, see stubzaad.js) that no
+// customer uses yet. Portal login picks an account BY PHONE, so two test
+// files drawing the same 4 random digits made one log in as the other's
+// customer (seen as a rare flake). Retries until the number is free.
+async function freeMagicPhone(kind = '01') {
+  for (let i = 0; i < 50; i++) {
+    const p = `0699${kind}${String(Math.floor(Math.random() * 10000)).padStart(4, '0')}`;
+    const r = await db.query('SELECT 1 FROM customers WHERE phone = $1 OR alternate_phone = $1 OR whatsapp = $1 LIMIT 1', [p]);
+    if (!r.rows.length) return p;
+  }
+  throw new Error('no free magic phone');
+}
+
+module.exports = { api, db, insertUser, login, tokenFor, setupWorld, createInvoice, freeMagicPhone, PASSWORD };
