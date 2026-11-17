@@ -262,7 +262,7 @@ function CustomerFormModalContent({ onClose, customer }) {
                   flex: 1, padding: '9px', borderRadius: 'var(--radius-sm)', fontWeight: 700, fontSize: '13px', cursor: 'pointer',
                   border: `1px solid ${form.customer_type === ty ? 'var(--brand)' : 'var(--border)'}`,
                   background: form.customer_type === ty ? 'var(--success-bg)' : 'var(--surface)',
-                  color: form.customer_type === ty ? 'var(--brand)' : 'var(--text-muted)',
+                  color: form.customer_type === ty ? 'var(--brand-ink)' : 'var(--text-muted)',
                   textTransform: 'capitalize',
                 }}
               >
@@ -413,8 +413,8 @@ function CustomerFormModalContent({ onClose, customer }) {
                 <button key={d} type="button" aria-pressed={on}
                   onClick={() => set('work_days', on ? form.work_days.filter((x) => x !== d) : [...form.work_days, d])}
                   style={{ padding: '6px 12px', borderRadius: '999px', fontSize: '13px', cursor: 'pointer',
-                    border: '1px solid ' + (on ? 'var(--accent, #4ade80)' : 'var(--border, #333)'),
-                    background: on ? 'var(--accent-soft, rgba(74,222,128,0.15))' : 'transparent', color: 'inherit' }}>
+                    border: '1px solid ' + (on ? 'var(--brand)' : 'var(--border)'),
+                    background: on ? 'var(--brand-soft)' : 'transparent', color: 'inherit' }}>
                   {t('cust.day_' + d)}
                 </button>
               );

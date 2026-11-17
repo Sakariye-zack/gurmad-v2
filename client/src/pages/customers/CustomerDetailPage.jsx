@@ -167,7 +167,7 @@ function PendingNumberRequestCard({ customerId }) {
   }
 
   return (
-    <Card style={{ ...cardPad, marginBottom: '16px', borderColor: 'var(--warning, #d97706)' }}>
+    <Card style={{ ...cardPad, marginBottom: '16px', borderColor: 'var(--warning)' }}>
       <Label>{t('cust.m.pendingChange')}</Label>
       <p style={{ margin: '6px 0 0', fontSize: '14px', fontWeight: 600 }} className="tabular-nums">
         {t('cust.door_col', 'Door #')}: {req.old_door || '—'} → {req.new_door || '—'} · {req.old_number} → {req.new_number}
@@ -315,7 +315,7 @@ function DebtSuspendedBanner({ customer }) {
   const { t } = useI18n();
   const since = customer.suspended_at ? new Date(customer.suspended_at).toLocaleDateString(appLocale(), { dateStyle: 'medium' }) : '';
   return (
-    <div role="alert" style={{ background: 'var(--danger)', color: '#fff', borderRadius: 'var(--radius-md)', padding: '12px 16px', marginBottom: '16px' }}>
+    <div role="alert" style={{ background: 'var(--danger)', color: 'var(--on-danger)', borderRadius: 'var(--radius-md)', padding: '12px 16px', marginBottom: '16px' }}>
       <div style={{ fontWeight: 800 }}>{t('debtSusp.banner', undefined, { date: since })}</div>
       <RoleGate roles={DEBT_OUTSTANDING_ROLES}>
         <DebtOutstandingLine customerId={customer.id} />

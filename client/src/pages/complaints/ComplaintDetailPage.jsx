@@ -181,4 +181,4 @@ const backLinkStyle = {
 };
 const labelStyle = { display: 'block', fontSize: '11px', fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.03em', color: 'var(--text-muted)', marginBottom: '6px' };
 const inputStyle = { padding: '9px 12px', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border)', background: 'var(--surface)', color: 'var(--text)', fontSize: '14px', fontFamily: 'inherit' };
-const attachmentLinkStyle = { display: 'block', textAlign: 'left', background: 'none', border: '1px solid var(--border)', borderRadius: 'var(--radius-sm)', padding: '8px 12px', fontSize: '13px', color: 'var(--brand)', cursor: 'pointer' };
+const attachmentLinkStyle = { display: 'block', textAlign: 'left', background: 'none', border: '1px solid var(--border)', borderRadius: 'var(--radius-sm)', padding: '8px 12px', fontSize: '13px', color: 'var(--brand-ink)', cursor: 'pointer' };

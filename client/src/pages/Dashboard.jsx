@@ -239,7 +239,7 @@ function IssueRow({ label, count, tone = 'warning', children }) {
 
 const linkChipStyle = {
   fontSize: '12px', fontWeight: 700, padding: '3px 9px', borderRadius: '999px', cursor: 'pointer',
-  border: '1px solid var(--border)', background: 'var(--surface)', color: 'var(--brand)', maxWidth: '200px',
+  border: '1px solid var(--border)', background: 'var(--surface)', color: 'var(--brand-ink)', maxWidth: '200px',
   overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
 };
 

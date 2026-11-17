@@ -36,7 +36,7 @@ export default function NextHouseCard({ batches }) {
       borderRadius: 'var(--radius-lg)', border: '2px solid var(--brand)', background: 'var(--success-bg)',
       padding: '14px', marginBottom: '16px',
     }}>
-      <div style={{ fontSize: '11px', fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.04em', color: 'var(--brand)' }}>
+      <div style={{ fontSize: '11px', fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.04em', color: 'var(--brand-ink)' }}>
         {t('collector.nextHouse')}{c.visit_order ? ` · #${c.visit_order}` : ''}
       </div>
       <div style={{ fontSize: '17px', fontWeight: 800, color: 'var(--text)', marginTop: '4px', overflowWrap: 'anywhere' }}>{c.business_name || c.name}</div>
@@ -49,7 +49,7 @@ export default function NextHouseCard({ batches }) {
       <div style={{ display: 'flex', gap: '8px', marginTop: '10px' }}>
         {located && (
           <a href={navigateUrl(c)} target="_blank" rel="noopener noreferrer"
-            style={{ flex: 1, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '6px', minHeight: '44px', borderRadius: 'var(--radius-md)', background: 'var(--brand)', color: '#fff', fontWeight: 700, fontSize: '14px', textDecoration: 'none' }}>
+            style={{ flex: 1, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '6px', minHeight: '44px', borderRadius: 'var(--radius-md)', background: 'var(--brand)', color: 'var(--on-brand)', fontWeight: 700, fontSize: '14px', textDecoration: 'none' }}>
             <Navigation size={16} /> {t('collector.navigate')}
           </a>
         )}

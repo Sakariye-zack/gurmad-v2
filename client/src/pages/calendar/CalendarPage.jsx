@@ -235,7 +235,7 @@ const navBtnStyle = {
 function toggleBtnStyle(active) {
   return {
     padding: '5px 12px', borderRadius: 'var(--radius-sm)', border: 'none',
-    background: active ? 'var(--brand)' : 'transparent', color: active ? '#fff' : 'var(--text-muted)',
+    background: active ? 'var(--brand)' : 'transparent', color: active ? 'var(--on-brand)' : 'var(--text-muted)',
     fontWeight: 700, fontSize: '12px', cursor: 'pointer', fontFamily: 'inherit',
   };
 }

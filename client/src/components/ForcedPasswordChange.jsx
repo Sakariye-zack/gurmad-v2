@@ -47,7 +47,7 @@ export default function ForcedPasswordChange({ onTokenChanged }) {
       <div style={{ position: 'fixed', top: '10px', right: '10px' }}><LanguageToggle /></div>
       <form onSubmit={submit} style={{ width: '100%', maxWidth: '420px', background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 'var(--radius-lg)', padding: '24px', boxShadow: 'var(--shadow-md)' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '8px' }}>
-          <KeyRound size={22} color="var(--brand)" />
+          <KeyRound size={22} color="var(--brand-ink)" />
           <h2 style={{ margin: 0, fontSize: '19px' }}>{t('forcedPw.title')}</h2>
         </div>
         <p style={{ margin: '0 0 12px', fontSize: '13px', color: 'var(--text-muted)' }}>{t('forcedPw.body')}</p>
@@ -59,7 +59,7 @@ export default function ForcedPasswordChange({ onTokenChanged }) {
         <label style={labelStyle}>{t('forcedPw.confirm')}</label>
         <input type="password" autoComplete="new-password" required value={confirm} onChange={(e) => setConfirm(e.target.value)} style={inputStyle} />
         {error && <p role="alert" style={{ margin: '10px 0 0', color: 'var(--danger)', fontSize: '13px', fontWeight: 600 }}>{error}</p>}
-        <button type="submit" disabled={saving} style={{ ...btnStyle, marginTop: '16px', background: 'var(--brand)', color: '#fff', border: 'none', opacity: saving ? 0.65 : 1 }}>
+        <button type="submit" disabled={saving} style={{ ...btnStyle, marginTop: '16px', background: 'var(--brand)', color: 'var(--on-brand)', border: 'none', opacity: saving ? 0.65 : 1 }}>
           {saving ? t('common.saving') : t('security.changePassword')}
         </button>
         <button type="button" onClick={logout} style={{ ...btnStyle, marginTop: '8px', background: 'transparent', color: 'var(--text-muted)', border: '1px solid var(--border)', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}>

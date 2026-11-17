@@ -76,7 +76,7 @@ export default function DebtSuspensionsPage() {
       style={{ padding: '8px 14px', border: 'none', borderBottom: tab === key ? '2px solid var(--brand)' : '2px solid transparent', background: 'none', color: tab === key ? 'var(--text)' : 'var(--text-muted)', fontWeight: 700, cursor: 'pointer' }}
     >{label}</button>
   );
-  const customerCell = (r) => <Link to={`/customers/${r.id}`} className="tabular-nums" style={{ color: 'var(--brand)', fontWeight: 700 }}>{r.customer_number}</Link>;
+  const customerCell = (r) => <Link to={`/customers/${r.id}`} className="tabular-nums" style={{ color: 'var(--brand-ink)', fontWeight: 700 }}>{r.customer_number}</Link>;
 
   return (
     <div>

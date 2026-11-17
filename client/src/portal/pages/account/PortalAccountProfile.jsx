@@ -55,7 +55,7 @@ export default function PortalAccountProfile() {
 function tabStyle(isActive) {
   return {
     padding: '8px 4px', marginRight: '20px', fontSize: '13px', fontWeight: 700, textDecoration: 'none',
-    color: isActive ? 'var(--brand)' : 'var(--text-muted)',
+    color: isActive ? 'var(--brand-ink)' : 'var(--text-muted)',
     borderBottom: isActive ? '2px solid var(--brand)' : '2px solid transparent',
   };
 }

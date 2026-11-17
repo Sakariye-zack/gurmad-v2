@@ -41,7 +41,7 @@ export default function MonthGrid({ from, to, batches, focusMonth }) {
                     display: 'flex', flexDirection: 'column', gap: '2px', minWidth: 0, overflow: 'hidden',
                   }}
                 >
-                  <span style={{ fontSize: '10px', fontWeight: 700, color: today ? 'var(--brand)' : 'var(--text-muted)' }}>{day.getDate()}</span>
+                  <span style={{ fontSize: '10px', fontWeight: 700, color: today ? 'var(--brand-ink)' : 'var(--text-muted)' }}>{day.getDate()}</span>
                   {visible.map((b) => {
                     const soft = isSoftEvent(b);
                     return (

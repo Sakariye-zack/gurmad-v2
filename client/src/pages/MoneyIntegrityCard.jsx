@@ -63,7 +63,7 @@ export default function MoneyIntegrityCard({ navigate }) {
                   {v.message}{' '}
                   {v.link && (
                     <button type="button" onClick={() => { setOpen(false); navigate(v.link); }}
-                      style={{ background: 'none', border: 'none', color: 'var(--brand)', cursor: 'pointer', padding: 0, fontSize: '12px', fontWeight: 700 }}>
+                      style={{ background: 'none', border: 'none', color: 'var(--brand-ink)', cursor: 'pointer', padding: 0, fontSize: '12px', fontWeight: 700 }}>
                       {t('rf.int.open')} <ExternalLink size={11} style={{ verticalAlign: '-1px' }} />
                     </button>
                   )}

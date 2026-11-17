@@ -77,7 +77,7 @@ export default function InvoicesListPage() {
               {inv.auto_generated && <div className="fin-note">{inv.billing_period ? periodLabel(inv.billing_period) : t('inv.auto_badge_daily')}</div>}
             </td>
             <td style={cellStyle}>
-              <span style={{ fontWeight: 700 }}>{inv.customer_name}</span> <span style={{ color: 'var(--brand)', fontWeight: 700, fontSize: '12px' }}>{inv.customer_number}</span>
+              <span style={{ fontWeight: 700 }}>{inv.customer_name}</span> <span style={{ color: 'var(--brand-ink)', fontWeight: 700, fontSize: '12px' }}>{inv.customer_number}</span>
               {inv.customer_path && <div className="fin-note" style={{ fontSize: '12px' }}>{inv.customer_path}</div>}
             </td>
             <td style={{ ...cellStyle, textAlign: 'right', whiteSpace: 'nowrap', fontWeight: 700 }} className="tabular-nums">

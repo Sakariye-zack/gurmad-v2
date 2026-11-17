@@ -192,7 +192,7 @@ export default function CollectionActionScreen() {
             : t('collector.proof.distance', undefined, { m: formatMeters(distance), r: proof.radius_m })}
         </span>
         {located && (
-          <a href={navigateUrl(customer)} target="_blank" rel="noopener noreferrer" style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', color: 'var(--brand)', fontWeight: 700, minHeight: '32px' }}>
+          <a href={navigateUrl(customer)} target="_blank" rel="noopener noreferrer" style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', color: 'var(--brand-ink)', fontWeight: 700, minHeight: '32px' }}>
             <Navigation size={14} /> {t('collector.navigate')}
           </a>
         )}

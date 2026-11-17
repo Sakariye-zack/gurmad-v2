@@ -121,7 +121,7 @@ export default function FleetFuelListPage() {
             style={{ ...toggleChip, ...(flagged ? { background: 'var(--warning-bg)', color: 'var(--warning)', borderColor: 'var(--warning)' } : null) }}>
             <AlertTriangle size={13} /> {t('fleet.fuel.flaggedOnly')}
           </button>
-          {hasFilters && <button type="button" onClick={clearFilters} style={{ background: 'none', border: 'none', color: 'var(--brand-dark)', fontWeight: 700, fontSize: '12px', cursor: 'pointer', padding: '10px 4px' }}>{t('fleet.fuel.clearFilters')}</button>}
+          {hasFilters && <button type="button" onClick={clearFilters} style={{ background: 'none', border: 'none', color: 'var(--brand-ink)', fontWeight: 700, fontSize: '12px', cursor: 'pointer', padding: '10px 4px' }}>{t('fleet.fuel.clearFilters')}</button>}
         </div>
       </Card>
 

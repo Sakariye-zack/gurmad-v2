@@ -102,7 +102,7 @@ export default function GroupDetailPage() {
             <Kpi k={t('status.skipped')} v={summary.skipped} color="var(--warning)" />
             <Kpi k={t('status.rescheduled')} v={summary.rescheduled} />
             <Kpi k={t('group.remaining')} v={summary.remaining} />
-            <Kpi k={t('group.completion')} v={summary.completion_pct != null ? `${summary.completion_pct}%` : '—'} color="var(--brand)" />
+            <Kpi k={t('group.completion')} v={summary.completion_pct != null ? `${summary.completion_pct}%` : '—'} color="var(--brand-ink)" />
           </div>
         </>
       )}

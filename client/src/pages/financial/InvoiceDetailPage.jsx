@@ -108,13 +108,13 @@ export default function InvoiceDetailPage() {
       <div className="inv-hero">
         <div style={{ minWidth: 0 }}>
           <h1>
-            <Receipt size={24} color="var(--brand)" /> {invoice.invoice_number}
+            <Receipt size={24} color="var(--brand-ink)" /> {invoice.invoice_number}
             <StatusBadge status={invoice.status} map={STATUS_MAP} />
             {autoBadge && <span style={autoBadgeStyle}>{autoBadge}</span>}
           </h1>
           <div className="who">
             <Link to={`/customers/${invoice.customer_id}`}>{invoice.customer_name}</Link>
-            <span style={{ color: 'var(--brand)', fontWeight: 700, marginLeft: '8px' }}>{invoice.customer_number}</span>
+            <span style={{ color: 'var(--brand-ink)', fontWeight: 700, marginLeft: '8px' }}>{invoice.customer_number}</span>
           </div>
           {invoice.customer_path && <div className="path">{invoice.customer_path}</div>}
         </div>
@@ -244,7 +244,7 @@ export default function InvoiceDetailPage() {
 
 const autoBadgeStyle = {
   padding: '2px 8px', borderRadius: '999px', background: 'var(--success-bg)',
-  color: 'var(--brand)', fontSize: '11px', fontWeight: 800,
+  color: 'var(--brand-ink)', fontSize: '11px', fontWeight: 800,
 };
 const backLinkStyle = {
   display: 'inline-flex', alignItems: 'center', gap: '6px', background: 'none', border: 'none',

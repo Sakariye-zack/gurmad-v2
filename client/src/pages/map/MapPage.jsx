@@ -313,7 +313,7 @@ function btnStyle(active) {
   return {
     display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '8px 12px', borderRadius: 'var(--radius-sm)',
     border: '1px solid ' + (active ? 'var(--brand)' : 'var(--border)'), cursor: 'pointer', fontSize: '13px', fontWeight: 600, fontFamily: 'inherit',
-    background: active ? 'var(--brand)' : 'var(--surface)', color: active ? '#fff' : 'var(--text)',
+    background: active ? 'var(--brand)' : 'var(--surface)', color: active ? 'var(--on-brand)' : 'var(--text)',
   };
 }
 

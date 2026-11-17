@@ -18,7 +18,7 @@ export default function LegacyOpsBanner() {
     >
       <Info size={15} style={{ color: 'var(--info)', flexShrink: 0 }} />
       <span style={{ flex: '1 1 240px' }}>{t('opsp.legacyBanner')}</span>
-      <Link to="/operations/today" style={{ color: 'var(--brand)', fontWeight: 700, textDecoration: 'none', whiteSpace: 'nowrap' }}>
+      <Link to="/operations/today" style={{ color: 'var(--brand-ink)', fontWeight: 700, textDecoration: 'none', whiteSpace: 'nowrap' }}>
         {t('opsp.goToday')} →
       </Link>
     </div>

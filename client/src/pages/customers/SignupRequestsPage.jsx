@@ -68,11 +68,11 @@ function RequestCard({ r, t, onApprove, onReject }) {
           {line(t('sreq.submitted'), new Date(r.created_at).toLocaleString())}
           {r.reject_reason && line(t('sreq.reason'), r.reject_reason)}
           {hasLoc && (
-            <a href={`https://www.google.com/maps?q=${r.lat},${r.lng}`} target="_blank" rel="noreferrer" style={{ color: 'var(--brand)', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+            <a href={`https://www.google.com/maps?q=${r.lat},${r.lng}`} target="_blank" rel="noreferrer" style={{ color: 'var(--brand-ink)', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
               <MapPin size={12} /> {t('signup.viewMap')} ({Number(r.lat).toFixed(5)}, {Number(r.lng).toFixed(5)})
             </a>
           )}
-          {r.customer_id && <a href={`/customers/${r.customer_id}`} style={{ color: 'var(--brand)' }}>{t('sreq.customer')} #{r.customer_id}</a>}
+          {r.customer_id && <a href={`/customers/${r.customer_id}`} style={{ color: 'var(--brand-ink)' }}>{t('sreq.customer')} #{r.customer_id}</a>}
         </div>
         {r.status === 'pending' && (
           <div style={{ display: 'flex', gap: '8px', alignItems: 'flex-start' }}>

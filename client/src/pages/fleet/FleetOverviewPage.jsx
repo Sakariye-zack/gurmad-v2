@@ -94,7 +94,7 @@ function TruckCard({ tr }) {
           </span>
         ) : t('fleet.card.none')} />
       </div>
-      <Link to={`/trucks/${tr.id}`} style={{ fontSize: '13px', fontWeight: 700, color: 'var(--brand)', textDecoration: 'none', marginTop: 'auto' }}>{t('fleet.card.open')} →</Link>
+      <Link to={`/trucks/${tr.id}`} style={{ fontSize: '13px', fontWeight: 700, color: 'var(--brand-ink)', textDecoration: 'none', marginTop: 'auto' }}>{t('fleet.card.open')} →</Link>
     </Card>
   );
 }

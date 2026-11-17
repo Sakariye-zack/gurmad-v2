@@ -10,8 +10,8 @@ export default function PageHeader({ icon: Icon, title, subtitle, actions }) {
     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '16px', marginBottom: '24px' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
         {Icon && (
-          <div style={{ width: '44px', height: '44px', borderRadius: 'var(--radius-md)', background: 'var(--success-bg)', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
-            <Icon size={22} color="var(--brand)" />
+          <div style={{ width: '44px', height: '44px', borderRadius: 'var(--radius-md)', background: 'var(--brand-soft)', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+            <Icon size={22} color="var(--brand-ink)" />
           </div>
         )}
         <div>

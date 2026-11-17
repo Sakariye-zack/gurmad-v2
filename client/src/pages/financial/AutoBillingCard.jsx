@@ -115,7 +115,7 @@ function AutoBillingCardInner() {
   return (
     <Card style={{ padding: '20px', marginBottom: '24px' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '4px' }}>
-        <Zap size={16} color="var(--brand)" />
+        <Zap size={16} color="var(--brand-ink)" />
         <strong style={{ fontSize: '15px' }}>{t('inv.auto_billing')}</strong>
       </div>
       <p style={{ margin: '0 0 14px', fontSize: '12px', color: 'var(--text-muted)' }}>{t('inv.auto_billing_hint')}</p>

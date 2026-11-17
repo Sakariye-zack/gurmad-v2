@@ -235,4 +235,4 @@ export const inputStyle = {
 };
 export const selectStyle = { ...inputStyle, width: 'auto', fontSize: '13px' };
 export const iconBtn = { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: '28px', height: '28px', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border)', background: 'var(--surface)', color: 'var(--text-muted)', cursor: 'pointer', padding: 0 };
-export const linkBtn = { background: 'none', border: 'none', padding: 0, color: 'var(--brand)', fontWeight: 700, fontSize: '12px', cursor: 'pointer' };
+export const linkBtn = { background: 'none', border: 'none', padding: 0, color: 'var(--brand-ink)', fontWeight: 700, fontSize: '12px', cursor: 'pointer' };

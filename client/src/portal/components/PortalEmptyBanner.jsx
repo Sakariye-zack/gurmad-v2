@@ -8,7 +8,7 @@ import PortalCard from './PortalCard.jsx';
 export default function PortalEmptyBanner({ title, subtitle, icon: Icon = CheckCircle2 }) {
   return (
     <PortalCard style={{ display: 'flex', alignItems: 'center', gap: '12px', borderLeft: '3px solid var(--brand)' }}>
-      <Icon size={22} color="var(--brand)" />
+      <Icon size={22} color="var(--brand-ink)" />
       <div>
         <div style={{ fontWeight: 800, fontSize: '14px' }}>{title}</div>
         {subtitle && <div style={{ fontSize: '13px', color: 'var(--text-muted)', marginTop: '2px' }}>{subtitle}</div>}

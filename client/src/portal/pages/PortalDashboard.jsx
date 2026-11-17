@@ -59,9 +59,9 @@ export default function PortalDashboard() {
       {hasBalance ? (
         <PortalCard
           onClick={() => navigate('/portal/balance')}
-          style={{ borderLeft: '3px solid #DC2626', marginBottom: '16px', display: 'flex', alignItems: 'center', gap: '12px', cursor: 'pointer' }}
+          style={{ borderLeft: '3px solid var(--danger)', marginBottom: '16px', display: 'flex', alignItems: 'center', gap: '12px', cursor: 'pointer' }}
         >
-          <AlertTriangle size={22} color="#DC2626" />
+          <AlertTriangle size={22} color="var(--danger)" />
           <div>
             <div style={{ fontWeight: 800, fontSize: '14px' }}>{t('portal.dash.hasBalance')}</div>
             <div style={{ fontSize: '13px', color: 'var(--text-muted)', marginTop: '2px' }}>
@@ -77,10 +77,10 @@ export default function PortalDashboard() {
 
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '14px' }}>
         <div onClick={() => navigate('/portal/balance')} style={{ cursor: 'pointer' }}>
-          <StatCard label={t('portal.dash.invoiceBalance')} value={`$${data.outstandingInvoiceBalance.toFixed(2)}`} icon={Wallet} accent="#2563EB" />
+          <StatCard label={t('portal.dash.invoiceBalance')} value={`$${data.outstandingInvoiceBalance.toFixed(2)}`} icon={Wallet} accent="var(--info)" />
         </div>
         <div onClick={() => navigate('/portal/balance')} style={{ cursor: 'pointer' }}>
-          <StatCard label={t('portal.dash.debt')} value={`$${data.outstandingDebt.toFixed(2)}`} icon={AlertTriangle} accent="#DC2626" />
+          <StatCard label={t('portal.dash.debt')} value={`$${data.outstandingDebt.toFixed(2)}`} icon={AlertTriangle} accent="var(--danger)" />
         </div>
         <StatCard
           label={t('portal.dash.lastPayment')}
