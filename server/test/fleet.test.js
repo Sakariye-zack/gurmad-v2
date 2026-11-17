@@ -231,8 +231,8 @@ test('fleet: fuel receipt upload accepts image/pdf, rejects other types; downloa
   // Review round P1-2 (intended change, owner rule): a company-wide truck
   // is admin-only — the zone gudoomiye can no longer record fuel on it.
   const tc = await mkTruck(null);
-  const denied = await api('POST', '/fleet/fuel', { token: w.tokens.gudoomiye, body: { truck_id: tc.id, liters: 10, cost: 12 } });
-  assert.equal(denied.status, 403, JSON.stringify(denied.body));
+  const deniedCw = await api('POST', '/fleet/fuel', { token: w.tokens.gudoomiye, body: { truck_id: tc.id, liters: 10, cost: 12 } });
+  assert.equal(deniedCw.status, 403, JSON.stringify(deniedCw.body));
   const fc = (await api('POST', '/fleet/fuel', { token: w.tokens.admin, body: { truck_id: tc.id, liters: 10, cost: 12 } }));
   assert.equal(fc.status, 201, JSON.stringify(fc.body));
   assert.equal((await upload(`/fleet/fuel/${fc.data.id}/receipt`, w.tokens.admin, 'file', PNG, 'c.png', 'image/png')).status, 201);
