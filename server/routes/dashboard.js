@@ -200,4 +200,48 @@ router.get('/setup-health', authenticateToken, requireRole(...OPS_ROLES), async 
   }
 });
 
+// ---------- Trends charts ----------
+// GET /api/v2/dashboard/charts?days=7|30|90 (default 30) — admin
+// (company-wide), gudoomiye / zone_accountant (own district only; a scoped
+// user without a district gets zero-filled, empty series — fail closed).
+// Read-only; every series reuses the definition that owns it
+// (lib/dashboardCharts.js). Fleet cost is for the roles that already see
+// fleet on the dashboard (OPS_ROLES: admin, gudoomiye); null otherwise.
+// A short in-memory cache (60 s) per scope keeps a busy dashboard cheap.
+const CHART_ROLES = ['admin', 'gudoomiye', 'zone_accountant'];
+const CHART_CACHE_MS = 60 * 1000;
+const CHART_CACHE_MAX = 200;
+const chartCache = new Map();
+
+router.get('/charts', authenticateToken, requireRole(...CHART_ROLES), async (req, res) => {
+  const charts = require('../lib/dashboardCharts');
+  const days = charts.parseDays(req.query.days);
+  if (days === null) return res.status(400).json({ error: { message: `days must be one of: ${charts.ALLOWED_DAYS.join(', ')}.`, code: 'VALIDATION' } });
+  const role = (req.user.role || '').toLowerCase();
+  try {
+    const tz = await getTimezone();
+    const zoneId = await resolveUserZoneId(req.user);
+    const includeFleet = OPS_ROLES.includes(role);
+    const noZone = zoneId === NO_ZONE || (role !== 'admin' && zoneId === null);
+    if (noZone) {
+      const win = charts.resolveWindow(days, tz);
+      return res.json({ data: charts.emptyCharts({ days, win, tz, includeFleet, today: win.to }) });
+    }
+    const today = localParts(new Date(), tz).date;
+    const key = `${zoneId === null ? 'all' : zoneId}|${includeFleet ? 'f' : '-'}|${days}|${tz}|${today}`;
+    const hit = chartCache.get(key);
+    if (hit && Date.now() - hit.at < CHART_CACHE_MS) return res.json({ data: hit.data });
+    const data = await charts.buildCharts({ days, tz, zoneId, includeFleet });
+    if (chartCache.size >= CHART_CACHE_MAX) {
+      for (const [k, v] of chartCache) if (Date.now() - v.at >= CHART_CACHE_MS) chartCache.delete(k);
+      if (chartCache.size >= CHART_CACHE_MAX) chartCache.clear();
+    }
+    chartCache.set(key, { at: Date.now(), data });
+    res.json({ data });
+  } catch (err) {
+    console.error('dashboard charts failed:', err && err.message);
+    res.status(500).json({ error: { message: 'Failed to load dashboard charts.', code: 'INTERNAL' } });
+  }
+});
+
 module.exports = router;
