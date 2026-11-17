@@ -228,11 +228,14 @@ test('fleet: fuel receipt upload accepts image/pdf, rejects other types; downloa
   assert.equal((await upload(`/fleet/maintenance/${m.id}/receipt`, w.tokens.admin, 'file', PNG, 'm.png', 'image/png')).status, 201);
   assert.equal((await upload(`/fleet/maintenance/${m.id}/receipt`, w.tokens.admin, 'file', PNG, 'm2.png', 'image/png')).status, 409);
 
-  // Company-wide truck: visible to the zone gudoomiye.
+  // Review round P1-2 (intended change, owner rule): a company-wide truck
+  // is admin-only — the zone gudoomiye can no longer record fuel on it.
   const tc = await mkTruck(null);
-  const fc = (await api('POST', '/fleet/fuel', { token: w.tokens.gudoomiye, body: { truck_id: tc.id, liters: 10, cost: 12 } }));
+  const denied = await api('POST', '/fleet/fuel', { token: w.tokens.gudoomiye, body: { truck_id: tc.id, liters: 10, cost: 12 } });
+  assert.equal(denied.status, 403, JSON.stringify(denied.body));
+  const fc = (await api('POST', '/fleet/fuel', { token: w.tokens.admin, body: { truck_id: tc.id, liters: 10, cost: 12 } }));
   assert.equal(fc.status, 201, JSON.stringify(fc.body));
-  assert.equal((await upload(`/fleet/fuel/${fc.data.id}/receipt`, w.tokens.gudoomiye, 'file', PNG, 'c.png', 'image/png')).status, 201);
+  assert.equal((await upload(`/fleet/fuel/${fc.data.id}/receipt`, w.tokens.admin, 'file', PNG, 'c.png', 'image/png')).status, 201);
 
   const get = await fetch(`${BASE}/api/v2/fleet/fuel/${f.id}/receipt`, { headers: { Authorization: 'Bearer ' + w.tokens.cashier } });
   assert.equal(get.status, 200);

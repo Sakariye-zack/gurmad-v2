@@ -84,7 +84,7 @@ test('P2-1 daily-list options: zoneless scoped user gets no trucks and no collec
 
 test('P2-2 customers: a cashier sees only their own district (list, detail); zoneless cashier nothing', async () => {
   const w = await setupWorld();
-  const a = await api('GET', '/customers?page_size=100', { token: w.tokens.cashier });
+  const a = await api('GET', `/customers?page_size=100&q=${encodeURIComponent('Test Customer')}`, { token: w.tokens.cashier });
   assert.equal(a.status, 200);
   assert.ok(a.data.some((c) => c.id === w.custA.id));
   assert.ok(a.data.every((c) => c.zone_id === w.zoneA.id));

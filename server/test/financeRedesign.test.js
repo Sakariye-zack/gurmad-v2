@@ -222,7 +222,8 @@ test('invoice detail: company block, cashier names on payments, creator name', a
   assert.ok('address' in r.data.company && 'phone' in r.data.company && 'email' in r.data.company);
   assert.equal(r.data.created_by_name, 't_admin');
   assert.ok(r.data.payments.every((p) => p.cashier_name === 't_cashier'));
-  assert.equal((await api('GET', `/invoices/${invA1.id}`, { token: w.tokens.cashierB })).status, 403);
+  // Review round P2-3 (intended change): out of scope answers 404.
+  assert.equal((await api('GET', `/invoices/${invA1.id}`, { token: w.tokens.cashierB })).status, 404);
 });
 
 // ---------------------------------------------------------------------

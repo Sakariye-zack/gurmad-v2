@@ -298,10 +298,11 @@ test('balances: with_balance=1 per currency equals getInvoiceBalance over varied
   assert.equal(lc.status, 200);
   assert.equal(lc.body.meta.can_see_balance, false);
   assert.equal(lc.data[0].last_payment_at, null);
-  // a zone-B cashier lists zone-A customers (historical unscoped list) but gets no balances for them
+  // Review round P2-2 (intended change, owner rule): a zone-B cashier no
+  // longer lists zone-A customers at all (previously: listed, no balances).
   const cb = await list(w.tokens.cashierB, { q: m, page: 1, with_balance: 1 });
   assert.equal(cb.status, 200);
-  assert.ok(cb.data.length === 3 && cb.data.every((x) => x.balance === null && x.last_payment_at === null));
+  assert.equal(cb.data.length, 0);
   const sb = await summary(w.tokens.cashierB, { q: m });
   assert.deepEqual(sb.data.owing, { count: 0, USD: 0, SLSH: 0 });
   // the zone-A cashier does
