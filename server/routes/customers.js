@@ -45,8 +45,13 @@ function parseStrictId(raw) {
 // Shared fail-closed zone scope (lib/zoneScope.js): null = company-wide,
 // a zone id, or NO_ZONE (-1) for a scoped role with no resolvable zone —
 // which matches no row and fails every zone check.
+// Owner rule (risk fix round): every staff user sees ONLY their own
+// district's customers — cashiers included for READS (list, summary,
+// export, detail, history, number requests). Write rules are unchanged
+// (assertZoneWritable / bulk check ZONE_SCOPED_ROLES before calling this).
+const READ_ZONE_SCOPED_ROLES = [...ZONE_SCOPED_ROLES, 'cashier'];
 async function resolveUserZoneId(user) {
-  return resolveScopedZoneId(user, { scopedRoles: ZONE_SCOPED_ROLES });
+  return resolveScopedZoneId(user, { scopedRoles: READ_ZONE_SCOPED_ROLES });
 }
 
 // Door number (route #): trimmed; blank -> null; max 20 chars. Returns

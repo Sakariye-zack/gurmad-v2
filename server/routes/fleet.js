@@ -56,7 +56,7 @@ async function loadTruckWithAccessCheck(user, truckId) {
   const myZoneId = await resolveUserZoneId(user);
   // Company-wide (no-zone) trucks are visible to zone-scoped roles, same as
   // GET /trucks and the overview.
-  if (myZoneId === NO_ZONE || (myZoneId !== null && truck.zone_id !== null && truck.zone_id !== myZoneId)) {
+  if (myZoneId === NO_ZONE || (myZoneId !== null && truck.zone_id !== myZoneId)) {
     return { error: { status: 403, message: 'You do not have access to this truck.', code: 'FORBIDDEN' } };
   }
   return { truck };
@@ -189,7 +189,7 @@ router.get('/overview', authenticateToken, requireRole(...VIEW_ROLES), async (re
     const params = [];
     let zoneSql = '';
     if (myZoneId === NO_ZONE) zoneSql = 'AND FALSE';
-    else if (myZoneId !== null) { params.push(myZoneId); zoneSql = `AND (t.zone_id = $1 OR t.zone_id IS NULL)`; }
+    else if (myZoneId !== null) { params.push(myZoneId); zoneSql = `AND t.zone_id = $1`; }
     const trucksRes = await pool.query(
       `SELECT t.id, t.plate_number, t.model, t.status, t.zone_id, z.name AS zone_name,
               t.collector_id, c.name AS collector_name, t.driver_id, d.name AS driver_name,
@@ -382,7 +382,7 @@ router.get('/maintenance', authenticateToken, requireRole(...VIEW_ROLES), async 
     const myZoneId = await resolveUserZoneId(req.user);
     const params = [];
     const filters = [];
-    if (myZoneId === NO_ZONE) filters.push('FALSE'); else if (myZoneId !== null) { params.push(myZoneId); filters.push(`(t.zone_id = $${params.length} OR t.zone_id IS NULL)`); }
+    if (myZoneId === NO_ZONE) filters.push('FALSE'); else if (myZoneId !== null) { params.push(myZoneId); filters.push(`t.zone_id = $${params.length}`); }
     if (req.query.truck_id) {
       const tid = parseStrictId(req.query.truck_id);
       if (tid === null) return bad(res, 'Invalid truck_id.');
@@ -426,7 +426,7 @@ async function loadMaintenanceForUser(user, id) {
   );
   if (result.rows.length === 0) return { error: { status: 404, message: 'Maintenance record not found.', code: 'NOT_FOUND' } };
   const myZoneId = await resolveUserZoneId(user);
-  if (myZoneId === NO_ZONE || (myZoneId !== null && result.rows[0].truck_zone_id !== null && result.rows[0].truck_zone_id !== myZoneId)) {
+  if (myZoneId === NO_ZONE || (myZoneId !== null && result.rows[0].truck_zone_id !== myZoneId)) {
     return { error: { status: 403, message: 'You do not have access to this record.', code: 'FORBIDDEN' } };
   }
   return { row: result.rows[0] };
@@ -618,7 +618,7 @@ async function queryFuel(req) {
   const myZoneId = await resolveUserZoneId(req.user);
   const params = [];
   const filters = [];
-  if (myZoneId === NO_ZONE) filters.push('FALSE'); else if (myZoneId !== null) { params.push(myZoneId); filters.push(`(t.zone_id = $${params.length} OR t.zone_id IS NULL)`); }
+  if (myZoneId === NO_ZONE) filters.push('FALSE'); else if (myZoneId !== null) { params.push(myZoneId); filters.push(`t.zone_id = $${params.length}`); }
   if (req.query.truck_id) {
     const tid = parseStrictId(req.query.truck_id);
     if (tid === null) return { error: 'Invalid truck_id.' };
@@ -688,7 +688,7 @@ async function loadFuelForUser(user, id) {
   );
   if (result.rows.length === 0) return { error: { status: 404, message: 'Fuel record not found.', code: 'NOT_FOUND' } };
   const myZoneId = await resolveUserZoneId(user);
-  if (myZoneId === NO_ZONE || (myZoneId !== null && result.rows[0].truck_zone_id !== null && result.rows[0].truck_zone_id !== myZoneId)) {
+  if (myZoneId === NO_ZONE || (myZoneId !== null && result.rows[0].truck_zone_id !== myZoneId)) {
     return { error: { status: 403, message: 'You do not have access to this record.', code: 'FORBIDDEN' } };
   }
   return { row: result.rows[0] };
@@ -788,7 +788,7 @@ router.put('/fuel/:id', authenticateToken, requireRole(...CREATE_ROLES), async (
     if (!lock.rows[0]) { await client.query('ROLLBACK'); return bad(res, 'Fuel record not found.', 404, 'NOT_FOUND'); }
     const cur = lock.rows[0];
     const myZoneId = await resolveUserZoneId(req.user);
-    if (myZoneId === NO_ZONE || (myZoneId !== null && cur.truck_zone_id !== null && cur.truck_zone_id !== myZoneId)) {
+    if (myZoneId === NO_ZONE || (myZoneId !== null && cur.truck_zone_id !== myZoneId)) {
       await client.query('ROLLBACK'); return bad(res, 'You do not have access to this record.', 403, 'FORBIDDEN');
     }
     const parsed = parseFuelEdit(body, cur);

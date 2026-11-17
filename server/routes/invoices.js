@@ -218,7 +218,7 @@ router.get('/:id', authenticateToken, requireRole(...VIEW_ROLES), async (req, re
 
     const myZoneId = await resolveUserZoneId(req.user);
     if (myZoneId !== null && invoice.zone_id !== myZoneId) {
-      return res.status(403).json({ error: { message: 'You do not have access to this invoice.', code: 'FORBIDDEN' } });
+      return res.status(404).json({ error: { message: 'Invoice not found.', code: 'NOT_FOUND' } });
     }
 
     const balance = await getInvoiceBalance(id);
@@ -273,7 +273,7 @@ router.get('/:id/document.docx', authenticateToken, requireRole(...VIEW_ROLES), 
     const invoice = invRes.rows[0];
     const myZoneId = await resolveUserZoneId(req.user);
     if (myZoneId !== null && invoice.zone_id !== myZoneId) {
-      return res.status(403).json({ error: { message: 'You do not have access to this invoice.', code: 'FORBIDDEN' } });
+      return res.status(404).json({ error: { message: 'Invoice not found.', code: 'NOT_FOUND' } });
     }
     const balance = await getInvoiceBalance(id);
     const payments = await pool.query(
@@ -437,7 +437,7 @@ router.post('/bulk-generate', authenticateToken, requireRole(...CREATE_ROLES), a
     const myZoneId = await resolveUserZoneId(req.user);
     if (myZoneId !== null && batch.zone_id !== myZoneId) {
       await client.query('ROLLBACK');
-      return res.status(403).json({ error: { message: 'You do not have access to this batch.', code: 'FORBIDDEN' } });
+      return res.status(404).json({ error: { message: 'Batch not found.', code: 'NOT_FOUND' } });
     }
 
     // Every serviced customer in this batch not already invoiced for it —

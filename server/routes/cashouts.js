@@ -463,7 +463,7 @@ router.get('/:id', authenticateToken, requireRole(...VIEW_ROLES), async (req, re
     const cashout = coRes.rows[0];
     const myZoneId = await resolveUserZoneId(req.user);
     if (myZoneId !== null && cashout.zone_id !== myZoneId) {
-      return res.status(403).json({ error: { message: 'You do not have access to this cashout.', code: 'FORBIDDEN' } });
+      return res.status(404).json({ error: { message: 'Cashout not found.', code: 'NOT_FOUND' } });
     }
     // debt: a genuine CUSTOMER-owed Debt independently linked to this
     // cashout (legitimate, unrelated use of debts.cashout_id) — kept
@@ -518,7 +518,7 @@ router.get('/:id/document.docx', authenticateToken, requireRole(...VIEW_ROLES), 
     const cashout = coRes.rows[0];
     const myZoneId = await resolveUserZoneId(req.user);
     if (myZoneId !== null && cashout.zone_id !== myZoneId) {
-      return res.status(403).json({ error: { message: 'You do not have access to this cashout.', code: 'FORBIDDEN' } });
+      return res.status(404).json({ error: { message: 'Cashout not found.', code: 'NOT_FOUND' } });
     }
     const scope = { paymentIds: cashout.covered_payment_ids || null };
     const recon = await computeExpectedForPeriod(cashout.cashier_id, cashout.period_start, cashout.period_end, pool, cashout.created_at, scope);
@@ -555,7 +555,7 @@ router.get('/:id/transactions', authenticateToken, requireRole(...VIEW_ROLES), a
     const cashout = coRes.rows[0];
     const myZoneId = await resolveUserZoneId(req.user);
     if (myZoneId !== null && cashout.zone_id !== myZoneId) {
-      return res.status(403).json({ error: { message: 'You do not have access to this cashout.', code: 'FORBIDDEN' } });
+      return res.status(404).json({ error: { message: 'Cashout not found.', code: 'NOT_FOUND' } });
     }
     // V2 rows: exactly the covered payment ids; older rows: the period up to creation.
     const byIds = Array.isArray(cashout.covered_payment_ids);
@@ -813,7 +813,7 @@ router.put('/:id/shortage/resolve', authenticateToken, requireRole(...RESOLVE_SH
     const myZoneId = await resolveUserZoneId(req.user);
     if (myZoneId !== null && cashout.zone_id !== myZoneId) {
       await client.query('ROLLBACK');
-      return res.status(403).json({ error: { message: 'You do not have access to this cashout.', code: 'FORBIDDEN' } });
+      return res.status(404).json({ error: { message: 'Cashout not found.', code: 'NOT_FOUND' } });
     }
     if (!['pending', 'approved'].includes(cashout.status)) {
       await client.query('ROLLBACK');
@@ -1091,7 +1091,7 @@ router.post('/:id/attachments', authenticateToken, requireRole(...VIEW_ROLES), u
     const myZoneId = await resolveUserZoneId(req.user);
     if (myZoneId !== null && coRes.rows[0].zone_id !== myZoneId) {
       fs.unlink(req.file.path, () => {});
-      return res.status(403).json({ error: { message: 'You do not have access to this cashout.', code: 'FORBIDDEN' } });
+      return res.status(404).json({ error: { message: 'Cashout not found.', code: 'NOT_FOUND' } });
     }
     const inserted = await pool.query(
       `INSERT INTO cashout_attachments (cashout_id, document_type, original_filename, storage_path, mime_type, file_size, uploaded_by, kind)
@@ -1118,7 +1118,7 @@ router.get('/:id/attachments/:attachmentId/file', authenticateToken, requireRole
     if (coRes.rows.length === 0) return res.status(404).json({ error: { message: 'Cashout not found.', code: 'NOT_FOUND' } });
     const myZoneId = await resolveUserZoneId(req.user);
     if (myZoneId !== null && coRes.rows[0].zone_id !== myZoneId) {
-      return res.status(403).json({ error: { message: 'You do not have access to this cashout.', code: 'FORBIDDEN' } });
+      return res.status(404).json({ error: { message: 'Cashout not found.', code: 'NOT_FOUND' } });
     }
     const attRes = await pool.query('SELECT * FROM cashout_attachments WHERE id = $1 AND cashout_id = $2 AND voided_at IS NULL', [attachmentId, id]);
     if (attRes.rows.length === 0) return res.status(404).json({ error: { message: 'Attachment not found.', code: 'NOT_FOUND' } });
@@ -1167,7 +1167,7 @@ async function lockCashoutForDeposit(client, id, user) {
   if (!coRes.rows.length) return { status: 404, error: { message: 'Cashout not found.', code: 'NOT_FOUND' } };
   const cashout = coRes.rows[0];
   const myZoneId = await resolveUserZoneId(user);
-  if (myZoneId !== null && cashout.zone_id !== myZoneId) return { status: 403, error: { message: 'You do not have access to this cashout.', code: 'FORBIDDEN' } };
+  if (myZoneId !== null && cashout.zone_id !== myZoneId) return { status: 404, error: { message: 'Cashout not found.', code: 'NOT_FOUND' } };
   return { cashout };
 }
 

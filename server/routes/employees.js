@@ -188,7 +188,6 @@ function validateEmployeeInput(body, { partial = false } = {}) {
 
 async function assertZoneWritable(user, zoneId) {
   if (!ZONE_SCOPED_ROLES.includes((user.role || '').toLowerCase())) return true;
-  if (zoneId === null || zoneId === undefined) return true; // non-collector, no zone to check
   const myZoneId = await resolveUserZoneId(user);
   return myZoneId !== null && myZoneId === zoneId;
 }
@@ -200,15 +199,11 @@ router.get('/', authenticateToken, requireRole(...VIEW_ROLES), async (req, res) 
     const params = [];
     if (myZoneId === NO_ZONE) where.push('FALSE');
     else if (myZoneId !== null) {
-      // Module 3 regression correction, discovered during Module 4 (Trucks
-      // had the identical pattern, found and fixed first): a strict
-      // `zone_id = $1` silently hid every null-zone (company-wide/office)
-      // employee from a zone-scoped viewer's list, inconsistent with the
-      // detail route just below, which already treats a null zone_id as
-      // visible. Real bug, not intentional — a gudoomiye could reach such
-      // an employee by direct id but never discover them via the list.
+      // Owner rule (risk fix round): a zone-scoped viewer sees ONLY their
+      // own district's employees — company-wide (zone NULL) employees are
+      // admin / company-wide roles only (list, detail and writes agree).
       params.push(myZoneId);
-      where.push(`(employees.zone_id = $${params.length} OR employees.zone_id IS NULL)`);
+      where.push(`employees.zone_id = $${params.length}`);
     }
     const status = req.query.status;
     if (status === 'archived') where.push(`employees.status = 'archived'`);
@@ -295,8 +290,8 @@ router.get('/:id', authenticateToken, requireRole(...VIEW_ROLES), async (req, re
     if (result.rows.length === 0) return res.status(404).json({ error: { message: 'Employee not found.', code: 'NOT_FOUND' } });
 
     const myZoneId = await resolveUserZoneId(req.user);
-    if (myZoneId === NO_ZONE || (myZoneId !== null && result.rows[0].zone_id !== null && result.rows[0].zone_id !== myZoneId)) {
-      return res.status(403).json({ error: { message: 'You do not have access to this employee.', code: 'FORBIDDEN' } });
+    if (myZoneId === NO_ZONE || (myZoneId !== null && result.rows[0].zone_id !== myZoneId)) {
+      return res.status(404).json({ error: { message: 'Employee not found.', code: 'NOT_FOUND' } });
     }
     // A zone-scoped viewer with a null-zone employee (e.g. an office role)
     // in view is a policy question outside OD-1/OD-3's scope — allowed
@@ -331,7 +326,7 @@ router.get('/:id/effective-status', authenticateToken, async (req, res) => {
       const myEmployeeId = await resolveEmployeeIdForRequestUser(req.user);
       authorized = myEmployeeId !== null && myEmployeeId === id;
     }
-    if (!authorized) return res.status(403).json({ error: { message: 'You do not have access to this employee.', code: 'FORBIDDEN' } });
+    if (!authorized) return res.status(404).json({ error: { message: 'Employee not found.', code: 'NOT_FOUND' } });
 
     const effectiveStatus = await getEffectiveEmployeeStatus(id);
     res.json({ data: { employee_id: id, effective_status: effectiveStatus } });
@@ -387,7 +382,7 @@ router.put('/:id', authenticateToken, requireRole(...WRITE_ROLES), async (req, r
     const current = existing.rows[0];
 
     if (!(await assertZoneWritable(req.user, current.zone_id))) {
-      return res.status(403).json({ error: { message: 'You do not have access to this employee.', code: 'FORBIDDEN' } });
+      return res.status(404).json({ error: { message: 'Employee not found.', code: 'NOT_FOUND' } });
     }
     if (data.zone_id !== undefined && !(await assertZoneWritable(req.user, data.zone_id))) {
       return res.status(403).json({ error: { message: 'You cannot transfer an employee into a zone you do not manage.', code: 'FORBIDDEN' } });
@@ -435,7 +430,7 @@ router.put('/:id/status', authenticateToken, requireRole(...WRITE_ROLES), async 
     if (existing.rows.length === 0) return res.status(404).json({ error: { message: 'Employee not found.', code: 'NOT_FOUND' } });
     const current = existing.rows[0];
     if (!(await assertZoneWritable(req.user, current.zone_id))) {
-      return res.status(403).json({ error: { message: 'You do not have access to this employee.', code: 'FORBIDDEN' } });
+      return res.status(404).json({ error: { message: 'Employee not found.', code: 'NOT_FOUND' } });
     }
     const result = await pool.query(
       `UPDATE employees SET status = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2 RETURNING *`,

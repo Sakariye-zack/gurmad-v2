@@ -92,7 +92,7 @@ async function loadDocumentWithAccessCheck(user, docId, client = pool) {
   if (r.rows.length === 0) return { error: { status: 404, message: 'Document not found.', code: 'NOT_FOUND' } };
   const doc = r.rows[0];
   const myZoneId = await resolveUserZoneId(user);
-  if (myZoneId === NO_ZONE || (myZoneId !== null && doc.zone_id !== null && doc.zone_id !== myZoneId)) {
+  if (myZoneId === NO_ZONE || (myZoneId !== null && doc.zone_id !== myZoneId)) {
     return { error: { status: 403, message: 'You do not have access to this document.', code: 'FORBIDDEN' } };
   }
   return { doc };
@@ -193,7 +193,7 @@ router.get('/', authenticateToken, requireRole(...VIEW_ROLES), async (req, res) 
     const myZoneId = await resolveUserZoneId(req.user);
     const params = [];
     const filters = [];
-    if (myZoneId === NO_ZONE) filters.push('FALSE'); else if (myZoneId !== null) { params.push(myZoneId); filters.push(`(d.zone_id = $${params.length} OR d.zone_id IS NULL)`); }
+    if (myZoneId === NO_ZONE) filters.push('FALSE'); else if (myZoneId !== null) { params.push(myZoneId); filters.push(`d.zone_id = $${params.length}`); }
     filters.push(`d.status = $${params.push(req.query.status || 'active')}`);
     if (req.query.category) {
       if (!CATEGORY_VALUES.includes(req.query.category)) return res.status(400).json({ error: { message: 'Invalid category filter.', code: 'VALIDATION' } });

@@ -53,13 +53,13 @@ test('zoneScope unit: all / zone / none', async () => {
   assert.equal(await zs.resolveScopedZoneId({ role: 'admin' }), null);
 });
 
-test('zoneless gudoomiye / zone accountant: invoices — empty list, 403 on detail', async () => {
+test('zoneless gudoomiye / zone accountant: invoices — empty list, 404 on detail', async () => {
   const f = await fixture();
   for (const [who, tok] of Object.entries(f.zoneless)) {
     const list = await api('GET', '/invoices?page_size=200', { token: tok });
     assert.equal(list.status, 200, who);
     assert.equal(listLen(list), 0, who);
-    assert.equal((await api('GET', `/invoices/${f.inv.id}`, { token: tok })).status, 403, who);
+    assert.equal((await api('GET', `/invoices/${f.inv.id}`, { token: tok })).status, 404, who); // P2-3: out of scope = 404
   }
   // invoice create (gudoomiye may create invoices in its zone today) is refused
   const cr = await api('POST', '/invoices', { token: f.zoneless.gudoomiye, body: { customer_id: f.w.custA.id, invoice_total: 5 } });
@@ -97,7 +97,7 @@ test('zoneless scoped users: payments / billing and transactions — nothing vis
   assert.equal(listLen(inv), 0, 'zoneless cashier sees no invoices');
 });
 
-test('zoneless scoped users: cashouts — empty list/summary/uncovered, 403 on detail and attachments', async () => {
+test('zoneless scoped users: cashouts — empty list/summary/uncovered, 404 on detail and attachments', async () => {
   const f = await fixture();
   for (const [who, tok] of Object.entries(f.zoneless)) {
     const list = await api('GET', '/cashouts', { token: tok });
@@ -107,8 +107,8 @@ test('zoneless scoped users: cashouts — empty list/summary/uncovered, 403 on d
     assert.equal(s.status, 200, who);
     assert.equal(s.data.pending, 0, who);
     assert.equal((await api('GET', '/cashouts/uncovered', { token: tok })).data.length, 0, who);
-    assert.equal((await api('GET', `/cashouts/${f.co.id}`, { token: tok })).status, 403, who);
-    assert.equal((await api('GET', `/cashouts/${f.co.id}/transactions`, { token: tok })).status, 403, who);
+    assert.equal((await api('GET', `/cashouts/${f.co.id}`, { token: tok })).status, 404, who);
+    assert.equal((await api('GET', `/cashouts/${f.co.id}/transactions`, { token: tok })).status, 404, who);
   }
   assert.equal((await api('PUT', `/cashouts/${f.co.id}/approve`, { token: f.zoneless.gudoomiye, body: {} })).status, 403);
 });

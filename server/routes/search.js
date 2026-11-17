@@ -13,6 +13,7 @@ const router = express.Router();
 // than inventing a new one. A role never sees a category here it
 // couldn't already reach through that entity's own list page.
 const ZONE_SCOPED_ROLES = ['gudoomiye', 'zone_accountant'];
+const BILLING_SCOPED_ROLES = ['gudoomiye', 'zone_accountant', 'cashier'];
 // Matches invoices.js's own VIEW_ROLES exactly.
 const INVOICE_VIEW_ROLES = ['admin', 'cashier', 'gudoomiye', 'zone_accountant'];
 // Matches employees.js's own VIEW_ROLES exactly.
@@ -35,6 +36,9 @@ router.get('/', authenticateToken, async (req, res) => {
   try {
     const role = (req.user.role || '').toLowerCase();
     const myZoneId = await resolveUserZoneId(req.user);
+    // Customers and invoices use the same scope as customers.js / invoices.js
+    // (cashier scoped too); NO_ZONE matches nothing.
+    const billingZoneId = await resolveScopedZoneId(req.user, { scopedRoles: BILLING_SCOPED_ROLES });
     const like = `%${q}%`;
     const results = { customers: [], invoices: [], employees: [] };
 
@@ -43,7 +47,8 @@ router.get('/', authenticateToken, async (req, res) => {
     {
       const params = [like];
       let where = `(c.name ILIKE $1 OR c.business_name ILIKE $1 OR c.phone ILIKE $1 OR c.customer_number ILIKE $1)`;
-      if (myZoneId !== null) { params.push(myZoneId); where += ` AND c.zone_id = $${params.length}`; }
+      if (billingZoneId === NO_ZONE) where += ' AND FALSE';
+      else if (billingZoneId !== null) { params.push(billingZoneId); where += ` AND c.zone_id = $${params.length}`; }
       const r = await pool.query(
         `SELECT c.id, c.customer_number, c.name, c.business_name, c.phone, z.name AS zone_name
          FROM customers c LEFT JOIN zones z ON z.id = c.zone_id
@@ -57,7 +62,8 @@ router.get('/', authenticateToken, async (req, res) => {
     if (INVOICE_VIEW_ROLES.includes(role)) {
       const params = [like];
       let where = `(i.invoice_number ILIKE $1 OR c.name ILIKE $1 OR c.customer_number ILIKE $1 OR i.customer_number_snapshot ILIKE $1)`;
-      if (myZoneId !== null) { params.push(myZoneId); where += ` AND c.zone_id = $${params.length}`; }
+      if (billingZoneId === NO_ZONE) where += ' AND FALSE';
+      else if (billingZoneId !== null) { params.push(billingZoneId); where += ` AND c.zone_id = $${params.length}`; }
       const r = await pool.query(
         `SELECT i.id, i.invoice_number, i.status, i.invoice_total, i.currency, c.name AS customer_name, COALESCE(i.customer_number_snapshot, c.customer_number) AS customer_number
          FROM invoices i JOIN customers c ON c.id = i.customer_id
@@ -72,7 +78,7 @@ router.get('/', authenticateToken, async (req, res) => {
       const params = [like];
       let where = `(e.name ILIKE $1 OR e.phone ILIKE $1 OR e.job_role ILIKE $1)`;
       if (myZoneId === NO_ZONE) where += ' AND FALSE';
-      else if (myZoneId !== null) { params.push(myZoneId); where += ` AND (e.zone_id = $${params.length} OR e.zone_id IS NULL)`; }
+      else if (myZoneId !== null) { params.push(myZoneId); where += ` AND e.zone_id = $${params.length}`; }
       const r = await pool.query(
         `SELECT e.id, e.name, e.employee_type, e.job_role, z.name AS zone_name
          FROM employees e LEFT JOIN zones z ON z.id = e.zone_id

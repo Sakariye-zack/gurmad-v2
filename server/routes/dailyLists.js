@@ -1,6 +1,6 @@
 const express = require('express');
 const { pool, logAudit } = require('../db');
-const { resolveScopedZoneId } = require('../lib/zoneScope');
+const { resolveScopedZoneId, NO_ZONE } = require('../lib/zoneScope');
 const { authenticateToken, requireRole } = require('../middleware/auth');
 const { runForDate, todayLocal, computeVisitOrder, ensureVisitOrder } = require('../lib/dailyLists');
 const { validateDr7ForCollector, validateResourceEligibility, applyBatchCustomerStatusChange } = require('../lib/collectionValidation');
@@ -141,7 +141,14 @@ router.get('/options', requireRole(...VIEW_ROLES), async (req, res) => {
     const params = [];
     let cz = '';
     let tz = '';
-    if (zoneId !== null) { params.push(zoneId); cz = 'AND z.id = $1'; tz = 'AND (t.zone_id IS NULL OR t.zone_id = $1)'; }
+    // Scoped users: own district only (NO_ZONE matches nothing, also for the
+    // company-wide trucks); an admin filtering by district still gets the
+    // company-wide trucks it may assign there.
+    const scoped = ZONE_SCOPED_ROLES.includes((req.user.role || '').toLowerCase());
+    if (zoneId !== null) {
+      params.push(zoneId); cz = 'AND z.id = $1';
+      tz = zoneId === NO_ZONE ? 'AND FALSE AND t.zone_id = $1' : scoped ? 'AND t.zone_id = $1' : 'AND (t.zone_id IS NULL OR t.zone_id = $1)';
+    }
     const collectors = (await pool.query(
       `SELECT u.id AS user_id, COALESCE(u.full_name, u.username) AS name, z.id AS zone_id, e.id AS employee_id, e.collector_type, e.commercial_shift
        FROM v2_users u JOIN zones z ON z.name = u.zone JOIN employees e ON e.user_id = u.id
