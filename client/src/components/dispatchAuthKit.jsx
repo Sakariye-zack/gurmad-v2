@@ -1,49 +1,162 @@
-import React from 'react';
+import React, { useState } from 'react';
+import '../design-system/auth.css';
 
-// Shared visual kit for the three login screens (staff Login.jsx, Customer
-// Portal PortalLogin.jsx, Collector LoginScreen.jsx) — factored out so the
-// "fleet dispatch manifest" identity (hazard tape, isometric truck, route
-// motif, monospace manifest labels, embossed medallion) is defined once
-// and stays visually consistent across all three, not hand-copied three
-// times. Built entirely from the app's own --brand/--accent/--bg palette
-// (design-system/tokens.css); the two Google Fonts (Oswald, JetBrains
-// Mono) are loaded once in index.html.
-export const DISPLAY_FONT = "'Oswald', ui-sans-serif, sans-serif";
-export const MONO_FONT = "'JetBrains Mono', ui-monospace, monospace";
+// Shared visual kit for the login/sign-up screens (staff Login.jsx,
+// Customer Portal PortalLogin.jsx / PortalSignup.jsx, Collector
+// LoginScreen.jsx) — defined once so every auth surface reads as one
+// GURMAD WASTE identity: a clean light hero, a subtle brand gradient,
+// the unmodified logo on a white badge, Poppins titles and Inter UI text.
+// Built entirely from design-system/tokens.css (both themes); fonts are
+// bundled locally via @fontsource (main.jsx) — no Google Fonts requests.
+// The export names are kept from the earlier "dispatch manifest" kit so
+// the screens' wiring is untouched.
+export const DISPLAY_FONT = 'var(--font-display)';
+export const MONO_FONT = 'var(--font-body)';
 
-export const hazardTape = 'repeating-linear-gradient(-45deg, var(--brand) 0 14px, var(--accent) 14px 28px)';
+// Thin brand strip across the top of each auth screen.
+export const hazardTape = 'linear-gradient(90deg, var(--brand-dark) 0%, var(--brand) 55%, var(--accent) 100%)';
 
 export const dispatchFieldLabelStyle = {
   display: 'block',
   fontFamily: MONO_FONT,
-  fontSize: '10px',
-  fontWeight: 700,
-  letterSpacing: '0.12em',
-  color: 'var(--text-muted)',
-  marginBottom: '8px',
+  fontSize: '13px',
+  fontWeight: 600,
+  color: 'var(--text)',
+  marginBottom: '6px',
 };
 
 export const dispatchInputStyle = {
   width: '100%',
-  padding: '13px 14px',
-  borderRadius: '4px',
+  padding: '12px 14px',
+  borderRadius: '10px',
   // Longhand, not shorthand `border` — a focus-state override that only
   // touches borderColor mixed with shorthand `border` is a real React
-  // style-diffing warning, not just noise (found + fixed in the staff
-  // Login page first).
-  borderWidth: '2px',
+  // style-diffing warning, not just noise.
+  borderWidth: '1.5px',
   borderStyle: 'solid',
-  borderColor: 'var(--border)',
-  background: 'var(--bg)',
+  borderColor: 'var(--input-border)',
+  background: 'var(--surface)',
   color: 'var(--text)',
   boxSizing: 'border-box',
   fontFamily: MONO_FONT,
-  fontSize: '14px',
-  transition: 'border-color 0.12s ease, box-shadow 0.12s ease',
+  fontSize: '15px',
+  transition: 'border-color 0.15s var(--ease), box-shadow 0.15s var(--ease)',
 };
 
 export function dispatchFocusRing(active) {
-  return active ? { borderColor: 'var(--brand)', boxShadow: '0 0 0 4px color-mix(in srgb, var(--brand) 22%, transparent)' } : {};
+  return active ? { borderColor: 'var(--focus-ring)', boxShadow: '0 0 0 4px color-mix(in srgb, var(--brand) 22%, transparent)' } : {};
+}
+
+// The white auth card every login/sign-up form sits on.
+export const authCardStyle = {
+  background: 'var(--surface)',
+  border: '1px solid var(--border)',
+  borderRadius: '20px',
+  boxShadow: '0 1px 2px rgba(15, 23, 42, 0.04), 0 24px 48px -20px rgba(15, 23, 42, 0.18)',
+  padding: '32px 30px 28px',
+};
+
+// Small eyebrow line above the title (icon + muted label).
+export const authEyebrowStyle = {
+  fontFamily: MONO_FONT, fontSize: '12px', fontWeight: 600, letterSpacing: '0.02em', color: 'var(--text-muted)',
+};
+
+// Poppins card title.
+export const authTitleStyle = {
+  fontFamily: DISPLAY_FONT, fontSize: '24px', fontWeight: 600, letterSpacing: '-0.01em', lineHeight: 1.15, color: 'var(--text)',
+};
+
+export const authSubtitleStyle = {
+  fontFamily: MONO_FONT, fontSize: '13px', color: 'var(--text-muted)', marginTop: '4px',
+};
+
+// Primary submit — Primary Green fill carrying --on-brand text (#0F172A,
+// 6.27:1). White on #3EAF2C would be only 2.85:1, so it is never used.
+export function authPrimaryButtonStyle(disabled) {
+  return {
+    marginTop: '6px', width: '100%', minHeight: '48px', padding: '13px 16px', border: 'none', borderRadius: '12px',
+    background: 'var(--brand)', color: 'var(--on-brand)',
+    boxShadow: '0 1px 2px rgba(15, 23, 42, 0.08), 0 8px 18px -8px color-mix(in srgb, var(--brand) 70%, transparent)',
+    fontFamily: DISPLAY_FONT, fontSize: '15px', fontWeight: 600, letterSpacing: '0.01em',
+    display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px',
+    cursor: disabled ? 'not-allowed' : 'pointer', opacity: disabled ? 0.6 : 1,
+    transition: 'filter 0.15s var(--ease), box-shadow 0.15s var(--ease)',
+  };
+}
+
+export const authFooterStyle = {
+  display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px',
+  fontFamily: MONO_FONT, fontSize: '11.5px', color: 'var(--text-muted)', marginTop: '16px', textAlign: 'center',
+};
+
+// Owner-supplied brand images (client/public/brand/, 1672x941, shown
+// unmodified — they already carry the logo and company name, so no
+// duplicate headline is drawn over them).
+export const HERO_IMAGES = {
+  staff: '/brand/gurmad-hero-1.webp',
+  portal: '/brand/gurmad-hero-2.webp',
+  collector: '/brand/gurmad-hero-1.webp',
+};
+export const HERO_ALT = 'GURMAD WASTE collection truck';
+
+// <img> for a brand hero; if the file is missing it falls back to the
+// brand illustration (`fallback`) instead of a broken-image icon.
+export function BrandHeroImage({ src, className, style, fallback = null }) {
+  const [failed, setFailed] = useState(false);
+  if (failed) return fallback;
+  return (
+    <img
+      src={src}
+      alt={HERO_ALT}
+      width={1672}
+      height={941}
+      loading="eager"
+      decoding="async"
+      className={className}
+      style={style}
+      onError={() => setFailed(true)}
+    />
+  );
+}
+
+// The illustration shown when a hero image file is missing.
+export function HeroIllustration() {
+  return (
+    <>
+      <RouteMotif style={{ position: 'absolute', top: '8%', right: '4%', opacity: 0.6 }} />
+      <IsoTruck style={{ position: 'absolute', bottom: '0', left: '4%', width: '72%', height: '86%', filter: 'drop-shadow(0 18px 18px rgba(15,23,42,0.18))' }} />
+      <DustbinIcon style={{ position: 'absolute', bottom: '2%', right: '6%', width: '18%', height: '40%', filter: 'drop-shadow(0 10px 12px rgba(15,23,42,0.16))' }} />
+    </>
+  );
+}
+
+// Brand hero: full-width top banner on phones, left panel from 940px
+// (design-system/auth.css). `children` (optional) render under the image
+// on desktop only.
+export function AuthHero({ src, children }) {
+  return (
+    <div className="gv-auth-hero">
+      <div className="gv-auth-hero__media">
+        <BrandHeroImage
+          src={src}
+          className="gv-auth-hero__img"
+          fallback={<div className="gv-auth-hero__art" role="img" aria-label={HERO_ALT}><HeroIllustration /></div>}
+        />
+      </div>
+      {children && <div className="gv-auth-hero__content">{children}</div>}
+    </div>
+  );
+}
+
+// Collector app: compact crop of a hero image that keeps the truck in frame.
+export function AuthBanner({ src }) {
+  return (
+    <BrandHeroImage
+      src={src}
+      className="gv-auth-banner"
+      fallback={<div className="gv-auth-banner gv-auth-banner--art" role="img" aria-label={HERO_ALT}><HeroIllustration /></div>}
+    />
+  );
 }
 
 // Isometric collection truck — per-facet gradients/shading fake real
@@ -91,7 +204,7 @@ export function IsoTruck({ style }) {
       ))}
 
       <rect x="90" y="112" width="46" height="20" rx="2" fill="var(--bg)" opacity="0.85" />
-      <text x="113" y="126" textAnchor="middle" fontFamily="'JetBrains Mono', monospace" fontSize="10" fontWeight="700" fill="var(--brand-dark)">G-07</text>
+      <text x="113" y="126" textAnchor="middle" fontFamily="Inter, ui-sans-serif, sans-serif" fontSize="10" fontWeight="700" fill="var(--brand-dark)">G-07</text>
       <circle cx="76" cy="150" r="2.6" fill="#000" opacity="0.22" />
       <circle cx="76" cy="110" r="2.6" fill="#000" opacity="0.22" />
 
@@ -234,31 +347,29 @@ export function RouteMotif({ style }) {
 
 export function DispatchStatChip({ label, value }) {
   return (
-    <div style={{ padding: '10px 14px', background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.12)', borderRadius: '6px', minWidth: '84px' }}>
-      <div style={{ fontFamily: MONO_FONT, fontSize: '18px', fontWeight: 700, color: '#fff', lineHeight: 1 }}>{value}</div>
-      <div style={{ fontFamily: MONO_FONT, fontSize: '9px', letterSpacing: '0.1em', color: 'rgba(255,255,255,0.55)', marginTop: '5px', textTransform: 'uppercase' }}>{label}</div>
+    <div style={{ padding: '12px 16px', background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: '14px', minWidth: '96px', boxShadow: 'var(--shadow-sm)' }}>
+      <div style={{ fontFamily: DISPLAY_FONT, fontSize: '20px', fontWeight: 600, color: 'var(--brand-ink)', lineHeight: 1 }}>{value}</div>
+      <div style={{ fontFamily: MONO_FONT, fontSize: '11px', fontWeight: 600, color: 'var(--text-muted)', marginTop: '6px' }}>{label}</div>
     </div>
   );
 }
 
-// The embossed logo medallion — a conic-gradient rim ring (padding trick:
-// outer disc in brand colors, inner disc inset 2.5px) plus a layered
-// inset shadow, reading as a raised, stamped inspection seal.
+// The logo badge — the official logo, unmodified, on a white disc inside a
+// thin brand-gradient ring (white in both themes so the logo's own colours
+// and proportions always show exactly as supplied).
 export function DispatchMedallion({ size = 62, logoHeight = 32, fallback }) {
   return (
     <div
       style={{
-        width: `${size}px`, height: `${size}px`, flexShrink: 0, borderRadius: '50%', padding: '2.5px',
-        background: 'conic-gradient(from 200deg, var(--brand), var(--accent), var(--brand))',
-        boxShadow: '0 8px 18px -6px color-mix(in srgb, var(--brand) 55%, transparent)',
+        width: `${size}px`, height: `${size}px`, flexShrink: 0, borderRadius: '50%', padding: '3px',
+        background: 'linear-gradient(140deg, var(--brand), var(--accent))',
+        boxShadow: '0 6px 16px -6px color-mix(in srgb, var(--brand) 60%, transparent)',
       }}
     >
       <div
         style={{
-          width: '100%', height: '100%', borderRadius: '50%',
-          background: 'linear-gradient(155deg, var(--surface), var(--bg))',
-          boxShadow: '0 1px 0 rgba(255,255,255,0.5) inset, 0 -1px 4px rgba(0,0,0,0.18) inset',
-          display: 'flex', alignItems: 'center', justifyContent: 'center',
+          width: '100%', height: '100%', borderRadius: '50%', background: '#ffffff',
+          display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden',
         }}
       >
         <CompanyLogoSlot height={logoHeight} fallback={fallback} size={size} />
@@ -273,6 +384,6 @@ import CompanyLogo from './CompanyLogo.jsx';
 // The trimmed company logo is a wide wordmark: bound its width to the circle's inner area (height follows the aspect ratio).
 function CompanyLogoSlot({ height, fallback, size = 62 }) {
   // The medallion shows the original (square-canvas) logo filling the circle, as before.
-  const d = size - 5;
+  const d = size - 6;
   return <CompanyLogo full height={d} fallback={fallback} style={{ width: `${d}px`, height: `${d}px`, maxWidth: 'none', borderRadius: '50%', objectFit: 'cover' }} />;
 }
