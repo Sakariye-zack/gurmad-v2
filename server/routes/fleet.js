@@ -394,7 +394,11 @@ router.get('/maintenance', authenticateToken, requireRole(...VIEW_ROLES), async 
     }
     if (req.query.date_from) { params.push(req.query.date_from); filters.push(`m.created_at >= $${params.length}`); }
     if (req.query.date_to) { params.push(req.query.date_to); filters.push(`m.created_at <= $${params.length}`); }
-    if (req.query.upcoming_service === 'true') { filters.push(`m.next_service_date >= CURRENT_DATE`); }
+    if (req.query.upcoming_service === 'true') {
+      // Company-local today (risk fix round P2-6), not the session CURRENT_DATE.
+      params.push(localParts(new Date(), await getTimezone()).date);
+      filters.push(`m.next_service_date >= $${params.length}::date`);
+    }
     if (req.query.q) {
       const q = req.query.q.trim();
       if (q.length >= 2) {
@@ -595,8 +599,9 @@ router.post('/fuel', authenticateToken, requireRole(...CREATE_ROLES), async (req
 
     const inserted = await pool.query(
       `INSERT INTO truck_fuel_records (truck_id, liters, cost, odometer_reading, record_date, notes, zone_snapshot_id, created_by, currency, price_per_liter, station)
-       VALUES ($1,$2,$3,$4,COALESCE($5, CURRENT_DATE),$6,$7,$8,$9,$10,$11) RETURNING *`,
-      [truckId, litersVal, costVal, odometerVal, record_date || null, notes || null, access.truck.zone_id, req.user.id, currency, ppl, station]
+       VALUES ($1,$2,$3,$4,COALESCE($5, $12::date),$6,$7,$8,$9,$10,$11) RETURNING *`,
+      [truckId, litersVal, costVal, odometerVal, record_date || null, notes || null, access.truck.zone_id, req.user.id, currency, ppl, station,
+        localParts(new Date(), await getTimezone()).date]
     );
     const record = inserted.rows[0];
     await logAudit({ actorId: req.user.id, actorUsername: req.user.username, action: 'truck_fuel_record.create', entityType: 'truck_fuel_record', entityId: record.id, before: null, after: record });

@@ -32,6 +32,15 @@ function resolvePeriod(period, customStart, customEnd, tz = 'Africa/Mogadishu', 
     case 'this_month': return { start: mid(`${y}-${String(m).padStart(2, '0')}-01`), end };
     case 'quarterly': return { start: mid(`${y}-${String(Math.floor((m - 1) / 3) * 3 + 1).padStart(2, '0')}-01`), end };
     case 'custom': {
+      // Calendar dates (the Reports date pickers) are company-timezone days,
+      // both ends INCLUSIVE — the same bounds as the presets, so a custom
+      // range equal to "this month" gives the same figures.
+      const DAY = /^\d{4}-\d{2}-\d{2}$/;
+      if (DAY.test(String(customStart)) && DAY.test(String(customEnd))) {
+        const okDay = (d) => { const x = new Date(d + 'T00:00:00Z'); return !isNaN(x) && x.toISOString().slice(0, 10) === d; };
+        if (!okDay(customStart) || !okDay(customEnd) || customStart > customEnd) return null;
+        return { start: mid(customStart), end: mid(ct.addDays(customEnd, 1)) };
+      }
       const start = new Date(customStart);
       const end = new Date(customEnd);
       if (isNaN(start) || isNaN(end) || start >= end) return null;

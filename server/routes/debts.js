@@ -7,6 +7,7 @@ const { amountPrecisionError, PaymentError } = require('../lib/paymentRules');
 const debtPayments = require('../lib/debtPayments');
 const debtSuspension = require('../lib/debtSuspension');
 const autoBilling = require('../lib/autoBilling');
+const { localDate } = require('../lib/companyTime');
 const { toCsv } = require('../lib/csvImportExport'); // toCsv applies csvFormulaSafe to every cell
 const { zaadStateFor } = require('../lib/zaadAttempts');
 const paymentsRouter = require('./payments');
@@ -256,10 +257,11 @@ function shapeRow(r) {
     promise_date: r.promise_date ? toDateStr(r.promise_date) : null,
   };
 }
-function toDateStr(d) {
+// Company-local calendar date of a DATE string or a timestamp (risk fix
+// round P2-6: never the Node process timezone).
+function toDateStr(d, tz = 'Africa/Mogadishu') {
   if (typeof d === 'string') return d.slice(0, 10);
-  const x = new Date(d);
-  return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`;
+  return localDate(new Date(d), tz);
 }
 
 async function attachSuspension(rows) {
@@ -366,7 +368,7 @@ router.get('/export.csv', authenticateToken, requireRole(...VIEW_ROLES), async (
     const money = (v, cur) => (v === null || v === undefined ? '' : (cur === 'SLSH' ? String(Math.round(Number(v))) : Number(v).toFixed(2)));
     const csv = toCsv(rows.map((r) => ({
       ...r,
-      created: toDateStr(r.created_at), path: pathOf(r), source_label: r.source === 'auto_invoice' ? 'Auto (invoice)' : 'Manual',
+      created: toDateStr(r.created_at, ctx.tz), path: pathOf(r), source_label: r.source === 'auto_invoice' ? 'Auto (invoice)' : 'Manual',
       amount_fmt: money(r.amount, r.currency), paid_fmt: money(r.paid_amount, r.currency), remaining_fmt: money(r.remaining, r.currency),
       promise: r.promise_date ? toDateStr(r.promise_date) : '', last_followup: r.last_followup_at ? new Date(r.last_followup_at).toISOString().slice(0, 16).replace('T', ' ') : '',
     })), columns);

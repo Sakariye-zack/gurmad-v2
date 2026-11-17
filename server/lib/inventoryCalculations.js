@@ -85,12 +85,15 @@ async function calculateAssetSummary({ zoneId = null } = {}, client = pool) {
 async function calculateInventorySummary({ zoneId = null } = {}, client = pool) {
   const itemCount = await client.query('SELECT COUNT(*) AS count FROM inventory_items');
   const lowStock = await calculateLowStock({ zoneId }, client);
-  const params = [];
+  // Last 30 company-local days (risk fix round P2-6), not the session CURRENT_DATE.
+  const ct = require('./companyTime');
+  const tz = await require('./autoBilling').getTimezone();
+  const params = [ct.zonedMidnight(ct.addDays(ct.localDate(new Date(), tz), -30), tz)];
   let zoneClause = '';
   if (zoneId) { params.push(zoneId); zoneClause = `AND s.zone_id = $${params.length}`; }
   const movementCount = await client.query(
     `SELECT COUNT(*) AS count FROM inventory_movements m JOIN inventory_stores s ON m.store_id = s.id
-     WHERE m.created_at >= CURRENT_DATE - INTERVAL '30 days' ${zoneClause}`,
+     WHERE m.created_at >= $1 ${zoneClause}`,
     params
   );
   return { item_count: Number(itemCount.rows[0].count), low_stock_count: lowStock.length, movement_count_30d: Number(movementCount.rows[0].count) };
