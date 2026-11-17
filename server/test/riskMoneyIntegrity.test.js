@@ -106,6 +106,20 @@ test('(2) overpaid invoice and status inconsistent with balance are detected', a
   assert.ok(has(r, 'invoice_status', f.inv.id));
 });
 
+test('(2) review round P2-15/16: zero-net and current-rate-dependent SLSH invoices are skipped; counts reported', async () => {
+  const f = await fixture();
+  let r = await withCorruption((c) => c.query('UPDATE invoices SET invoice_total = 0, discount_amount = 0 WHERE id = $1', [f.inv4.id]));
+  assert.ok(!has(r, 'invoice_status', f.inv4.id), 'net total 0 is not checked');
+  r = await withCorruption(async (c) => {
+    await c.query(`UPDATE invoices SET currency = 'SLSH' WHERE id = $1`, [f.inv.id]);
+    await c.query('UPDATE payments SET amount_invoice_currency = NULL WHERE id = $1', [f.p1.id]);
+  });
+  assert.ok(!has(r, 'invoice_status', f.inv.id) && !has(r, 'invoice_overpaid', f.inv.id), 'paid depends on today\'s rate only: skipped');
+  assert.equal(typeof r.checks.invoices.total, 'number');
+  assert.equal(r.checks.invoices.truncated, r.checks.invoices.total > r.checks.invoices.count);
+  assert.equal(typeof r.total, 'number');
+});
+
 test('(3) auto debt not equal to true outstanding / on a voided invoice is detected', async () => {
   const f = await fixture();
   let r = await withCorruption((c) => c.query('UPDATE debts SET amount = 7 WHERE id = $1', [f.autoDebt.id]));

@@ -38,7 +38,7 @@ export default function MoneyIntegrityCard({ navigate }) {
         <div style={{ flex: '1 1 220px', minWidth: 0 }}>
           <div style={{ fontWeight: 700, fontSize: '14px' }}>{t('rf.int.title')}</div>
           <div style={{ fontSize: '13px', color: tone, fontWeight: 700 }}>
-            {isLoading ? t('common.loading') : error ? error.message : ok ? t('rf.int.ok') : t('rf.int.issues', undefined, { n: r?.count ?? 0 })}
+            {isLoading ? t('common.loading') : error ? error.message : !r ? t('rf.int.running') : ok ? t('rf.int.ok') : t('rf.int.issues', undefined, { n: r.total ?? r.count })}
           </div>
           {r?.checked_at && <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>{t('rf.int.checkedAt', undefined, { when: new Date(r.checked_at).toLocaleString() })}</div>}
         </div>

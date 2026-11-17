@@ -47,31 +47,45 @@ async function checkPaymentTargets(db) {
 // (2) Per invoice: recorded payments (incl. debt-marked) in the invoice's
 // currency never exceed its net total, and the stored status matches the
 // balance (paid / partial / unpaid; voided is left alone).
+// Review round:
+//  P2-15 skipped (treated as consistent): invoices with a net total <=
+//        EPSILON (nothing to pay), and SLSH invoices with any payment whose
+//        SLSH value depends only on the CURRENT-rate fallback (no frozen
+//        amount_invoice_currency and no payment exchange_rate_id) — their
+//        "paid" moves with today's rate, so a mismatch is not a fact.
+//  P2-16 the comparison runs in SQL; only the first MAX_PER_CHECK
+//        violations come back, with the total count.
+const INVOICE_FACTS_SQL = `WITH f AS (
+    SELECT i.id, i.invoice_number, i.status, CASE WHEN i.currency = 'SLSH' THEN 'SLSH' ELSE 'USD' END AS currency,
+           (i.invoice_total - i.discount_amount) AS net,
+           COALESCE(SUM(${PAID_IN_INVOICE_CUR}) FILTER (WHERE p.id IS NOT NULL), 0) AS paid,
+           BOOL_OR(i.currency = 'SLSH' AND p.id IS NOT NULL AND p.amount_invoice_currency IS NULL AND p.exchange_rate_id IS NULL AND p.currency <> 'SLSH') AS rate_dependent
+    FROM invoices i
+    LEFT JOIN payments p ON p.invoice_id = i.id AND p.status = 'recorded'
+    LEFT JOIN exchange_rates er ON er.id = p.exchange_rate_id
+    GROUP BY i.id
+  ), g AS (
+    SELECT f.*, CASE WHEN f.paid >= f.net - ${EPSILON} THEN 'paid' WHEN f.paid > ${EPSILON} THEN 'partial' ELSE 'unpaid' END AS expected
+    FROM f WHERE f.net > ${EPSILON} AND NOT COALESCE(f.rate_dependent, FALSE)
+  ), v AS (
+    SELECT 'invoice_overpaid' AS kind, g.* FROM g WHERE g.paid > g.net + (CASE WHEN g.currency = 'SLSH' THEN ${TOL.SLSH} ELSE ${TOL.USD} END)
+    UNION ALL
+    SELECT 'invoice_status', g.* FROM g WHERE g.status <> 'voided' AND g.status <> g.expected
+  )`;
 async function checkInvoices(db, rate) {
-  const r = await db.query(
-    `SELECT i.id, i.invoice_number, i.status, CASE WHEN i.currency = 'SLSH' THEN 'SLSH' ELSE 'USD' END AS currency,
-            (i.invoice_total - i.discount_amount) AS net,
-            COALESCE(SUM(${PAID_IN_INVOICE_CUR}) FILTER (WHERE p.id IS NOT NULL), 0) AS paid
-     FROM invoices i
-     LEFT JOIN payments p ON p.invoice_id = i.id AND p.status = 'recorded'
-     LEFT JOIN exchange_rates er ON er.id = p.exchange_rate_id
-     GROUP BY i.id`, [rate]);
-  const out = [];
-  for (const i of r.rows) {
-    const net = Number(i.net); const paid = Number(i.paid); const tol = tolOf(i.currency);
-    if (paid > net + tol) {
-      out.push({ check: 'invoice_overpaid', entity: 'invoice', id: i.id, link: `/financial/invoices/${i.id}`,
-        message: `Invoice ${i.invoice_number}: recorded payments ${r2(paid)} ${i.currency} exceed its net total ${r2(net)}.`, data: { net, paid, currency: i.currency } });
-    }
-    if (i.status === 'voided') continue;
-    // Same rule as recalculateInvoiceStatus (EPSILON in invoice currency).
-    const expected = paid >= net - EPSILON ? 'paid' : (paid > EPSILON ? 'partial' : 'unpaid');
-    if (expected !== i.status) {
-      out.push({ check: 'invoice_status', entity: 'invoice', id: i.id, link: `/financial/invoices/${i.id}`,
-        message: `Invoice ${i.invoice_number} is '${i.status}' but its balance says '${expected}' (paid ${r2(paid)} of ${r2(net)} ${i.currency}).`, data: { status: i.status, expected, net, paid } });
-    }
-  }
-  return out.slice(0, MAX_PER_CHECK * 2);
+  const [rows, cnt] = await Promise.all([
+    db.query(`${INVOICE_FACTS_SQL} SELECT * FROM v ORDER BY kind, id LIMIT ${MAX_PER_CHECK}`, [rate]),
+    db.query(`${INVOICE_FACTS_SQL} SELECT COUNT(*)::int AS n FROM v`, [rate]),
+  ]);
+  const violations = rows.rows.map((i) => {
+    const net = Number(i.net); const paid = Number(i.paid);
+    return i.kind === 'invoice_overpaid'
+      ? { check: 'invoice_overpaid', entity: 'invoice', id: i.id, link: `/financial/invoices/${i.id}`,
+        message: `Invoice ${i.invoice_number}: recorded payments ${r2(paid)} ${i.currency} exceed its net total ${r2(net)}.`, data: { net, paid, currency: i.currency } }
+      : { check: 'invoice_status', entity: 'invoice', id: i.id, link: `/financial/invoices/${i.id}`,
+        message: `Invoice ${i.invoice_number} is '${i.status}' but its balance says '${i.expected}' (paid ${r2(paid)} of ${r2(net)} ${i.currency}).`, data: { status: i.status, expected: i.expected, net, paid } };
+  });
+  return { violations, total: cnt.rows[0].n };
 }
 
 // (3) Auto debts mirror the invoice's TRUE outstanding (debt-marked rows
@@ -111,21 +125,33 @@ async function checkAutoDebts(db, rate) {
 
 // (4) Standalone debts: paid + remaining = amount (never overpaid), and the
 // status agrees (unpaid while something remains, paid once nothing does).
+// (P2-16: compared in SQL; first MAX_PER_CHECK rows + total count.)
+const DEBT_FACTS_SQL = `WITH f AS (
+    SELECT d.id, d.amount, d.status, CASE WHEN d.currency = 'SLSH' THEN 'SLSH' ELSE 'USD' END AS currency, d.customer_id,
+           COALESCE((SELECT SUM(p.amount_debt_currency) FROM payments p WHERE p.debt_id = d.id AND p.status = 'recorded'), 0) AS paid
+    FROM debts d WHERE d.invoice_id IS NULL
+  ), g AS (
+    SELECT f.*, GREATEST(f.amount - f.paid, 0) AS remaining, CASE WHEN f.currency = 'SLSH' THEN ${TOL.SLSH} ELSE ${TOL.USD} END AS tol FROM f
+  ), v AS (
+    SELECT CASE WHEN g.paid > g.amount + g.tol THEN 'overpaid'
+                WHEN g.status = 'unpaid' AND g.remaining <= g.tol AND g.paid > 0 THEN 'unpaid_but_paid'
+                ELSE 'paid_but_open' END AS kind, g.*
+    FROM g
+    WHERE g.paid > g.amount + g.tol OR (g.status = 'unpaid' AND g.remaining <= g.tol AND g.paid > 0) OR (g.status = 'paid' AND g.remaining > g.tol)
+  )`;
 async function checkStandaloneDebts(db) {
-  const r = await db.query(
-    `SELECT d.id, d.amount, d.status, CASE WHEN d.currency = 'SLSH' THEN 'SLSH' ELSE 'USD' END AS currency, d.customer_id,
-            COALESCE((SELECT SUM(p.amount_debt_currency) FROM payments p WHERE p.debt_id = d.id AND p.status = 'recorded'), 0) AS paid
-     FROM debts d WHERE d.invoice_id IS NULL ORDER BY d.id`);
-  const out = [];
-  for (const d of r.rows) {
-    const amount = Number(d.amount); const paid = Number(d.paid); const tol = tolOf(d.currency);
-    const remaining = Math.max(amount - paid, 0);
+  const [rows, cnt] = await Promise.all([
+    db.query(`${DEBT_FACTS_SQL} SELECT * FROM v ORDER BY id LIMIT ${MAX_PER_CHECK}`),
+    db.query(`${DEBT_FACTS_SQL} SELECT COUNT(*)::int AS n FROM v`),
+  ]);
+  const violations = rows.rows.map((d) => {
+    const amount = Number(d.amount); const paid = Number(d.paid); const remaining = Number(d.remaining);
     const base = { check: 'standalone_debt', entity: 'debt', id: d.id, link: `/customers/${d.customer_id}`, data: { amount, paid, remaining, status: d.status } };
-    if (paid > amount + tol) out.push({ ...base, message: `Debt #${d.id}: payments ${r2(paid)} exceed the debt ${r2(amount)} ${d.currency}.` });
-    else if (d.status === 'unpaid' && remaining <= tol && paid > 0) out.push({ ...base, message: `Debt #${d.id} is fully paid (${r2(paid)} ${d.currency}) but still 'unpaid'.` });
-    else if (d.status === 'paid' && remaining > tol) out.push({ ...base, message: `Debt #${d.id} is 'paid' but ${r2(remaining)} ${d.currency} remains.` });
-  }
-  return out.slice(0, MAX_PER_CHECK);
+    if (d.kind === 'overpaid') return { ...base, message: `Debt #${d.id}: payments ${r2(paid)} exceed the debt ${r2(amount)} ${d.currency}.` };
+    if (d.kind === 'unpaid_but_paid') return { ...base, message: `Debt #${d.id} is fully paid (${r2(paid)} ${d.currency}) but still 'unpaid'.` };
+    return { ...base, message: `Debt #${d.id} is 'paid' but ${r2(remaining)} ${d.currency} remains.` };
+  });
+  return { violations, total: cnt.rows[0].n };
 }
 
 // (5) Cashouts: a non-void cashout's stored expected_amount equals the
@@ -251,16 +277,22 @@ async function runIntegrityChecks(db = pool) {
   for (const [name, fn] of CHECKS) {
     const t0 = Date.now();
     try {
-      const v = await fn(db, rate);
+      // A check returns its violations, or { violations, total } when it
+      // caps the rows it sends back (total = every violation found).
+      const res = await fn(db, rate);
+      const v = Array.isArray(res) ? res : res.violations;
+      const total = Array.isArray(res) ? v.length : res.total;
       violations.push(...v);
-      checks[name] = { ok: true, count: v.length, ms: Date.now() - t0 };
+      checks[name] = { ok: true, count: v.length, total, truncated: total > v.length, ms: Date.now() - t0 };
     } catch (e) {
       // A check that cannot run is itself reported (never silently "OK").
       checks[name] = { ok: false, error: e.message, ms: Date.now() - t0 };
       violations.push({ check: 'checker_error', entity: 'check', id: name, message: `Integrity check '${name}' failed to run: ${e.message}`, link: null, data: null });
     }
   }
-  return { ok: violations.length === 0, count: violations.length, violations, checks, hash: hashViolations(violations), checked_at: new Date().toISOString() };
+  // total: every violation found (a capped check may return fewer rows than it found).
+  const total = violations.length + Object.values(checks).reduce((s, c) => s + (c.truncated ? c.total - c.count : 0), 0);
+  return { ok: violations.length === 0, count: violations.length, total, violations, checks, hash: hashViolations(violations), checked_at: new Date().toISOString() };
 }
 
 // ---- stored state + daily monitor ----
