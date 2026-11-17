@@ -11,12 +11,13 @@ const { getCompanyBranding } = require('./companyBranding');
 // contact lines (Settings > Company Information), in the logo's own
 // green/orange.
 
-const BRAND_GREEN = '3DAA35';
-const BRAND_ORANGE = 'F5A623';
-const INK = '1B1F16';
-const MUTED = '6B7280';
-const BORDER = 'E3E8E1';
-const SOFT = 'F3F8F1';
+const BRAND_GREEN = '3EAF2C'; // GURMAD WASTE Primary Green — rules, borders, accents
+const BRAND_DEEP = '14532D'; // Deep Green — headings and green text (legible on paper)
+const BRAND_ORANGE = 'F8A41E';
+const INK = '0F172A';
+const MUTED = '64748B';
+const BORDER = 'E2E8F0';
+const SOFT = 'F0FDF4';
 const NONE = { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' };
 const NO_BORDERS = { top: NONE, bottom: NONE, left: NONE, right: NONE, insideHorizontal: NONE, insideVertical: NONE };
 // Sans-serif to match the on-screen preview (Word's default is a serif).
@@ -28,7 +29,7 @@ function hairline(color = BRAND_GREEN, size = 12) {
 }
 function sectionTitle(text) {
   return new Paragraph({
-    children: [new TextRun({ text: text.toUpperCase(), bold: true, color: BRAND_GREEN, size: 18, characterSpacing: 40 })],
+    children: [new TextRun({ text: text.toUpperCase(), bold: true, color: BRAND_DEEP, size: 18, characterSpacing: 40 })],
     spacing: { before: 280, after: 100 },
   });
 }
@@ -100,7 +101,7 @@ function secondaryTotal(invoice, d) {
   return net > 0 ? d.sec.netTotal * (gross / net) : gross * 0;
 }
 
-const STATUS_COLORS = { paid: BRAND_GREEN, partial: BRAND_ORANGE, unpaid: 'D14343', voided: MUTED };
+const STATUS_COLORS = { paid: BRAND_DEEP, partial: 'B45309', unpaid: 'B91C1C', voided: MUTED }; // white status text stays >= 4.5:1
 
 // Letterhead: logo + company block on the left, document title block on the right.
 function letterhead(branding, { title, number, lines = [], status }) {
@@ -111,11 +112,11 @@ function letterhead(branding, { title, number, lines = [], status }) {
     left.push(new Paragraph({ children: [new ImageRun({ type: 'png', data: branding.logo.png, transformation: { width: Math.min(w, 220), height: h } })], spacing: { after: 80 } }));
   }
   left.push(new Paragraph({ children: [new TextRun({ text: branding.name, bold: true, size: 30, color: INK })] }));
-  left.push(new Paragraph({ children: [new TextRun({ text: branding.tagline, size: 17, color: BRAND_GREEN })] }));
+  left.push(new Paragraph({ children: [new TextRun({ text: branding.tagline, size: 17, color: BRAND_DEEP })] }));
   for (const line of branding.contact) left.push(new Paragraph({ children: [new TextRun({ text: line, size: 16, color: MUTED })] }));
 
   const right = [
-    new Paragraph({ alignment: AlignmentType.RIGHT, children: [new TextRun({ text: title.toUpperCase(), bold: true, size: 40, color: BRAND_GREEN, characterSpacing: 60 })] }),
+    new Paragraph({ alignment: AlignmentType.RIGHT, children: [new TextRun({ text: title.toUpperCase(), bold: true, size: 40, color: BRAND_DEEP, characterSpacing: 60 })] }),
     new Paragraph({ alignment: AlignmentType.RIGHT, children: [new TextRun({ text: number, bold: true, size: 22, color: INK })], spacing: { after: 60 } }),
     ...lines.map((l) => new Paragraph({ alignment: AlignmentType.RIGHT, children: [new TextRun({ text: l, size: 17, color: MUTED })] })),
   ];
@@ -141,7 +142,7 @@ function letterhead(branding, { title, number, lines = [], status }) {
 function footer(branding, text) {
   return [
     new Paragraph({ border: { bottom: { style: BorderStyle.SINGLE, size: 4, color: BORDER } }, spacing: { before: 400, after: 120 } }),
-    new Paragraph({ alignment: AlignmentType.CENTER, children: [new TextRun({ text: `${branding.name} · ${branding.tagline}`, bold: true, size: 16, color: BRAND_GREEN })] }),
+    new Paragraph({ alignment: AlignmentType.CENTER, children: [new TextRun({ text: `${branding.name} · ${branding.tagline}`, bold: true, size: 16, color: BRAND_DEEP })] }),
     new Paragraph({ alignment: AlignmentType.CENTER, children: [new TextRun({ text, size: 15, color: MUTED, italics: true })] }),
   ];
 }
@@ -185,7 +186,7 @@ function gridTable(headers, rows, widths) {
 }
 const METHOD_LABEL = { cash: 'Cash (counted)', zaad: 'ZAAD', edahab: 'eDahab' };
 const diffText = (d, cur) => (d === null || d === undefined ? '—' : d === 0 ? 'Exact' : `${d > 0 ? '+' : '−'}${money(Math.abs(d), cur)}`);
-const diffColor = (d) => (d > 0 ? '2563A8' : d < 0 ? 'C0392B' : INK);
+const diffColor = (d) => (d > 0 ? '1D4ED8' : d < 0 ? 'B91C1C' : INK);
 
 // Cashout V2 sections: per-currency / per-method breakdown, cash count,
 // electronic transaction codes, deposits. Each renders only when its data
@@ -205,14 +206,14 @@ function cashoutV2Sections(cashout, extras) {
       if (!rows.length) continue;
       const tot = b.totals[cur];
       rows.push([{ text: `Total ${cur}`, bold: true }, { text: money(tot.expected, cur), bold: true }, { text: tot.actual === null ? '—' : money(tot.actual, cur), bold: true }, { text: diffText(tot.diff, cur), bold: true, color: diffColor(tot.diff) }]);
-      out.push(new Paragraph({ children: [new TextRun({ text: cur, bold: true, color: BRAND_GREEN })], spacing: { before: 100, after: 60 } }));
+      out.push(new Paragraph({ children: [new TextRun({ text: cur, bold: true, color: BRAND_DEEP })], spacing: { before: 100, after: 60 } }));
       out.push(gridTable(['Method', 'Expected', 'Actual', 'Difference'], rows, [40, 20, 20, 20]));
     }
     if (b.debt && b.debt.count > 0) {
       out.push(new Paragraph({ spacing: { before: 80 }, children: [new TextRun({ text: `Debt-marked payments (no money received): ${b.debt.count} · ${[b.debt.USD ? money(b.debt.USD, 'USD') : null, b.debt.SLSH ? money(b.debt.SLSH, 'SLSH') : null].filter(Boolean).join(' + ')}`, size: 17, color: MUTED, italics: true })] }));
     }
     if (b.control) {
-      out.push(new Paragraph({ spacing: { before: 80 }, children: [new TextRun({ text: `Result: ${String(b.control.status).toUpperCase()} · tolerance ${money(b.control.tolerance_usd)} · admin threshold ${money(b.control.admin_threshold_usd)}${cashout.needs_admin ? ' · REQUIRES ADMIN APPROVAL' : ''}`, size: 17, bold: true, color: cashout.needs_admin ? 'C0392B' : INK })] }));
+      out.push(new Paragraph({ spacing: { before: 80 }, children: [new TextRun({ text: `Result: ${String(b.control.status).toUpperCase()} · tolerance ${money(b.control.tolerance_usd)} · admin threshold ${money(b.control.admin_threshold_usd)}${cashout.needs_admin ? ' · REQUIRES ADMIN APPROVAL' : ''}`, size: 17, bold: true, color: cashout.needs_admin ? 'B91C1C' : INK })] }));
     }
     if (b.rate) out.push(new Paragraph({ children: [new TextRun({ text: `Exchange rate used for the SLSH difference: 1 USD = ${Number(b.rate).toLocaleString('en-US')} SLSH`, size: 16, color: MUTED, italics: true })] }));
   }
@@ -248,12 +249,12 @@ function cashoutV2Sections(cashout, extras) {
     const status = (p) => (p.gateway_verified ? 'ZAAD gateway' : ticked.has(Number(p.id)) ? 'On statement' : unticked.has(Number(p.id)) ? `NOT on statement${unticked.get(Number(p.id)) ? ` — ${unticked.get(Number(p.id))}` : ''}` : 'Statement (head)');
     out.push(sectionTitle('Electronic payments'));
     out.push(gridTable(['Transaction / reference', 'Method', 'Statement check', 'Amount'],
-      el.map((p) => [p.reference_code || '—', String(p.method).toUpperCase(), { text: status(p), color: unticked.has(Number(p.id)) ? 'C0392B' : INK, bold: unticked.has(Number(p.id)) }, money(p.amount, p.currency)]), [30, 14, 36, 20]));
+      el.map((p) => [p.reference_code || '—', String(p.method).toUpperCase(), { text: status(p), color: unticked.has(Number(p.id)) ? 'B91C1C' : INK, bold: unticked.has(Number(p.id)) }, money(p.amount, p.currency)]), [30, 14, 36, 20]));
     const nTicked = el.filter((p) => ticked.has(Number(p.id))).length;
     const nUnticked = el.filter((p) => unticked.has(Number(p.id))).length;
     out.push(new Paragraph({ spacing: { before: 80 }, children: [new TextRun({ text: `Found on the statement: ${nTicked} · Not found: ${nUnticked} · Statement files attached: ${extras.statement_count ?? 0}`, size: 17, bold: true })] }));
     if (extras.statement_required && !extras.statement_count) {
-      out.push(new Paragraph({ children: [new TextRun({ text: 'No merchant statement file attached.', size: 17, bold: true, color: 'C0392B' })] }));
+      out.push(new Paragraph({ children: [new TextRun({ text: 'No merchant statement file attached.', size: 17, bold: true, color: 'B91C1C' })] }));
     }
   }
   if (cashout.status === 'approved') {
@@ -315,7 +316,7 @@ async function buildCashoutDocx(cashout, recon, shortage = null, extras = {}) {
     // explicitly NOT rendered as a "Customer Debt". Only shown when a
     // shortage record actually exists.
     ...(shortage ? [
-      new Paragraph({ children: [new TextRun({ text: 'Cashier Shortage', bold: true, color: BRAND_GREEN })], spacing: { before: 140, after: 60 } }),
+      new Paragraph({ children: [new TextRun({ text: 'Cashier Shortage', bold: true, color: BRAND_DEEP })], spacing: { before: 140, after: 60 } }),
       kvTable([
         ['Shortage Amount', money(shortage.shortage_amount)], ['Cashier Responsible', cashout.cashier_name || `#${shortage.cashier_id}`],
         ['Status', shortage.status.toUpperCase()], ['Resolved Amount', shortage.resolved_amount != null ? money(shortage.resolved_amount) : '—'],
@@ -375,7 +376,7 @@ async function buildInvoiceDocx(invoice) {
   const billTo = [
     new Paragraph({ children: [new TextRun({ text: 'BILL TO', bold: true, size: 16, color: MUTED, characterSpacing: 40 })], spacing: { after: 60 } }),
     new Paragraph({ children: [new TextRun({ text: invoice.customer_name || '—', bold: true, size: 26, color: INK })] }),
-    new Paragraph({ children: [new TextRun({ text: `Customer # ${invoice.customer_number}`, size: 19, color: BRAND_GREEN, bold: true })] }),
+    new Paragraph({ children: [new TextRun({ text: `Customer # ${invoice.customer_number}`, size: 19, color: BRAND_DEEP, bold: true })] }),
     ...(ctx?.phone ? [new Paragraph({ children: [new TextRun({ text: ctx.phone, size: 18, color: MUTED })] })] : []),
     ...(ctx?.path ? [new Paragraph({ children: [new TextRun({ text: ctx.path, size: 18, color: MUTED })] })] : []),
     ...(ctx?.door ? [new Paragraph({ children: [new TextRun({ text: `Door # ${ctx.door}`, size: 18, color: MUTED })] })] : []),
@@ -383,7 +384,7 @@ async function buildInvoiceDocx(invoice) {
   const dual = dualInfo(invoice);
   const dueBox = [
     new Paragraph({ alignment: AlignmentType.RIGHT, children: [new TextRun({ text: 'AMOUNT DUE', bold: true, size: 16, color: MUTED, characterSpacing: 40 })] }),
-    new Paragraph({ alignment: AlignmentType.RIGHT, children: [new TextRun({ text: money(f.outstanding, cur), bold: true, size: 44, color: f.outstanding > 0 ? BRAND_GREEN : MUTED })] }),
+    new Paragraph({ alignment: AlignmentType.RIGHT, children: [new TextRun({ text: money(f.outstanding, cur), bold: true, size: 44, color: f.outstanding > 0 ? BRAND_DEEP : MUTED })] }),
     ...(dual ? [
       new Paragraph({ alignment: AlignmentType.RIGHT, children: [new TextRun({ text: `≈ ${money(dual.sec.outstanding, dual.other)}`, bold: true, size: 22, color: MUTED })] }),
       new Paragraph({ alignment: AlignmentType.RIGHT, children: [new TextRun({ text: `Exchange rate: ${dual.rateText}`, size: 15, color: MUTED })] }),
@@ -420,7 +421,7 @@ async function buildInvoiceDocx(invoice) {
       rows: [
         new TableRow({ children: [cell('Description', { bold: true, width: 70, shaded: true, color: MUTED }), cell('Amount', { bold: true, width: 30, shaded: true, color: MUTED, align: AlignmentType.RIGHT })] }),
         ...lineRows.map(([d, a, sb]) => new TableRow({ children: [cell(d, { width: 70 }), cell(a, { width: 30, align: AlignmentType.RIGHT, sub: sb })] })),
-        new TableRow({ children: [cell('Balance due', { bold: true, width: 70 }), cell(money(f.outstanding, cur), { bold: true, width: 30, align: AlignmentType.RIGHT, color: BRAND_GREEN, sub: dual ? approx(dual.sec.outstanding) : null })] }),
+        new TableRow({ children: [cell('Balance due', { bold: true, width: 70 }), cell(money(f.outstanding, cur), { bold: true, width: 30, align: AlignmentType.RIGHT, color: BRAND_DEEP, sub: dual ? approx(dual.sec.outstanding) : null })] }),
       ],
     }),
     ...(dual ? [new Paragraph({ spacing: { before: 60 }, children: [new TextRun({ text: `Exchange rate: ${dual.rateText}`, size: 16, color: MUTED, italics: true })] })] : []),
@@ -491,31 +492,31 @@ async function buildInvoiceHtml(invoice) {
 <style>
   /* Explicit light scheme + background: some browsers auto-darken an
      iframe's default white background while leaving our dark text alone. */
-  :root { color-scheme: light; --green: #${BRAND_GREEN}; --orange: #${BRAND_ORANGE}; --ink: #${INK}; --muted: #${MUTED}; --line: #${BORDER}; --soft: #${SOFT}; }
+  :root { color-scheme: light; --green: #${BRAND_GREEN}; --deep: #${BRAND_DEEP}; --orange: #${BRAND_ORANGE}; --ink: #${INK}; --muted: #${MUTED}; --line: #${BORDER}; --soft: #${SOFT}; }
   html, body { background: #ffffff; margin: 0; }
   body { font-family: "Segoe UI", -apple-system, Roboto, Arial, sans-serif; color: var(--ink); font-size: 14px; }
   .sheet { max-width: 760px; margin: 0 auto; padding: 32px 28px 24px; }
   .top { display: flex; justify-content: space-between; gap: 24px; flex-wrap: wrap; }
   .logo { height: 56px; width: auto; display: block; margin-bottom: 8px; }
   .co-name { font-size: 20px; font-weight: 800; }
-  .tagline { color: var(--green); font-size: 13px; }
+  .tagline { color: var(--deep); font-size: 13px; }
   .contact { color: var(--muted); font-size: 12px; }
   .doc { text-align: right; }
-  .doc h1 { margin: 0; color: var(--green); font-size: 30px; letter-spacing: .12em; }
+  .doc h1 { margin: 0; color: var(--deep); font-size: 30px; letter-spacing: .12em; }
   .doc .no { font-weight: 700; font-size: 15px; }
   .doc .date { color: var(--muted); font-size: 12px; }
   .badge { display: inline-block; margin-top: 8px; padding: 3px 10px; border-radius: 999px; color: #fff; font-size: 11px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; }
-  .badge.paid { background: var(--green); } .badge.partial { background: var(--orange); } .badge.unpaid { background: #D14343; } .badge.voided { background: var(--muted); }
+  .badge.paid { background: var(--deep); } .badge.partial { background: #B45309; } .badge.unpaid { background: #B91C1C; } .badge.voided { background: var(--muted); }
   .rule { height: 4px; background: var(--green); margin: 20px 0 2px; border-radius: 2px; }
   .rule2 { height: 2px; background: var(--orange); margin-bottom: 24px; border-radius: 2px; }
   .billing { display: flex; justify-content: space-between; gap: 20px; flex-wrap: wrap; align-items: stretch; }
   .label { color: var(--muted); font-size: 11px; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; margin-bottom: 6px; }
   .cust { font-size: 18px; font-weight: 800; }
-  .custno { color: var(--green); font-weight: 700; }
+  .custno { color: var(--deep); font-weight: 700; }
   .small { color: var(--muted); font-size: 13px; }
   .due { background: var(--soft); border-radius: 12px; padding: 16px 20px; text-align: right; min-width: 200px; }
-  .due .amt { font-size: 28px; font-weight: 800; color: var(--green); font-variant-numeric: tabular-nums; }
-  h2 { color: var(--green); font-size: 12px; letter-spacing: .12em; text-transform: uppercase; margin: 28px 0 8px; }
+  .due .amt { font-size: 28px; font-weight: 800; color: var(--deep); font-variant-numeric: tabular-nums; }
+  h2 { color: var(--deep); font-size: 12px; letter-spacing: .12em; text-transform: uppercase; margin: 28px 0 8px; }
   .scroll { overflow-x: auto; }
   table { width: 100%; border-collapse: collapse; font-size: 13px; }
   th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--line); }
@@ -524,11 +525,11 @@ async function buildInvoiceHtml(invoice) {
   .due .sec { font-size: 16px; font-weight: 700; color: var(--muted); font-variant-numeric: tabular-nums; }
   .due .rate { font-size: 11px; color: var(--muted); margin-top: 2px; }
   .sub { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
-  tr.total td { font-weight: 800; color: var(--green); border-bottom: none; }
+  tr.total td { font-weight: 800; color: var(--deep); border-bottom: none; }
   .empty { color: var(--muted); font-style: italic; }
   .thanks { text-align: center; font-weight: 700; margin-top: 32px; }
   .foot { text-align: center; color: var(--muted); font-size: 11px; border-top: 1px solid var(--line); margin-top: 16px; padding-top: 10px; }
-  .foot b { color: var(--green); }
+  .foot b { color: var(--deep); }
 </style></head>
 <body><div class="sheet">
   <div class="top">
