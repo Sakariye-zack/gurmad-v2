@@ -119,7 +119,7 @@ export default function UsersListPage() {
       {formOpen && (
         <form onSubmit={handleCreate} style={{ background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 'var(--radius-lg, 14px)', padding: '20px', marginBottom: '20px', boxShadow: 'var(--shadow-sm)' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '16px' }}>
-            <div style={{ width: 34, height: 34, borderRadius: 10, background: 'var(--brand-soft, rgba(74,222,128,0.15))', color: 'var(--brand)', display: 'grid', placeItems: 'center' }}><UserPlus size={18} /></div>
+            <div style={{ width: 34, height: 34, borderRadius: 10, background: 'var(--brand-soft)', color: 'var(--brand-ink)', display: 'grid', placeItems: 'center' }}><UserPlus size={18} /></div>
             <div>
               <div style={{ fontWeight: 800, fontSize: '15px' }}>New user</div>
               <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>{t('pwPolicy.mustChangeNote')}</div>
@@ -178,7 +178,7 @@ export default function UsersListPage() {
                   <div style={{ minWidth: 0 }}>
                     <div style={{ fontWeight: 700, display: 'flex', alignItems: 'center', gap: '6px' }}>
                       {display}
-                      {isMe && <span style={tagStyle('var(--brand)')}>You</span>}
+                      {isMe && <span style={tagStyle('var(--brand-ink)')}>You</span>}
                     </div>
                     <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>@{u.username}{u.zone ? ` · ${u.zone}` : ''}</div>
                   </div>
@@ -278,7 +278,7 @@ function Initials({ name, muted }) {
 }
 
 const ROLE_TONES = {
-  admin: 'var(--danger)', gudoomiye: 'var(--brand)', zone_accountant: 'var(--info)',
+  admin: 'var(--danger)', gudoomiye: 'var(--brand-ink)', zone_accountant: 'var(--info)',
   head_of_cashiers: 'var(--warning)', cashier: 'var(--warning)', collector: 'var(--success)',
 };
 function RolePill({ role }) {

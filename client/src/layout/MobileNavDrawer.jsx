@@ -79,7 +79,7 @@ export default function MobileNavDrawer({ open, onClose, triggerRef }) {
       <div
         onClick={onClose}
         style={{
-          position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', zIndex: 90,
+          position: 'fixed', inset: 0, background: 'var(--overlay)', zIndex: 90,
           transition: 'opacity 0.2s ease',
         }}
         aria-hidden="true"
@@ -124,7 +124,7 @@ export default function MobileNavDrawer({ open, onClose, triggerRef }) {
                 style={({ isActive }) => ({
                   display: 'flex', alignItems: 'center', gap: '10px', padding: '10px 12px',
                   borderRadius: 'var(--radius-sm)', textDecoration: 'none', fontWeight: 700, fontSize: '13px',
-                  color: isActive ? 'var(--brand)' : 'var(--text-muted)',
+                  color: isActive ? 'var(--brand-ink)' : 'var(--text-muted)',
                   background: isActive ? 'var(--success-bg)' : 'transparent',
                 })}
               >

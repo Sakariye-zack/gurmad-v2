@@ -44,7 +44,7 @@ export default function WeekGrid({ from, to, batches }) {
           >
             <div style={{
               padding: '5px 8px', fontSize: '11px', fontWeight: 700,
-              color: today ? 'var(--brand)' : 'var(--text-muted)', borderBottom: '1px solid var(--border)',
+              color: today ? 'var(--brand-ink)' : 'var(--text-muted)', borderBottom: '1px solid var(--border)',
               background: today ? 'var(--success-bg)' : 'transparent',
             }}>
               {formatDayLabel(day)}

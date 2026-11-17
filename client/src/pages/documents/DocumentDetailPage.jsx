@@ -209,7 +209,7 @@ function Label({ children }) {
   return <span style={{ fontSize: '11px', fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.03em', color: 'var(--text-muted)' }}>{children}</span>;
 }
 const backLinkStyle = { display: 'inline-flex', alignItems: 'center', gap: '6px', background: 'none', border: 'none', color: 'var(--text-muted)', fontWeight: 700, fontSize: '12px', cursor: 'pointer', padding: 0, marginBottom: '16px' };
-const linkButtonStyle = { background: 'none', border: 'none', color: 'var(--accent)', textDecoration: 'underline', cursor: 'pointer', padding: 0, font: 'inherit' };
+const linkButtonStyle = { background: 'none', border: 'none', color: 'var(--accent-ink)', textDecoration: 'underline', cursor: 'pointer', padding: 0, font: 'inherit' };
 const fieldStyle = { display: 'flex', flexDirection: 'column', gap: '4px' };
 const labelStyle = { fontSize: '12px', fontWeight: 700 };
 const inputStyle = { padding: '9px 12px', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border)', background: 'var(--surface)', color: 'var(--text)', fontSize: '14px', width: '100%', fontFamily: 'inherit' };

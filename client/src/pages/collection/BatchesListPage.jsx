@@ -200,7 +200,7 @@ function BatchFormContent({ onClose }) {
             <span style={labelStyle}>{t('coll.customer_type_filter')}</span>
             <div style={{ display: 'flex', gap: '8px' }}>
               {['all', 'residential', 'commercial'].map((ty) => (
-                <button type="button" key={ty} onClick={() => setTypeFilter(ty)} style={{ flex: 1, padding: '9px', borderRadius: 'var(--radius-sm)', fontWeight: 700, fontSize: '13px', cursor: 'pointer', textTransform: 'capitalize', border: `1px solid ${typeFilter === ty ? 'var(--brand)' : 'var(--border)'}`, background: typeFilter === ty ? 'var(--success-bg)' : 'var(--surface)', color: typeFilter === ty ? 'var(--brand)' : 'var(--text-muted)' }}>{ty === 'all' ? t('cust.all_types') : t('cust.' + ty, ty)}</button>
+                <button type="button" key={ty} onClick={() => setTypeFilter(ty)} style={{ flex: 1, padding: '9px', borderRadius: 'var(--radius-sm)', fontWeight: 700, fontSize: '13px', cursor: 'pointer', textTransform: 'capitalize', border: `1px solid ${typeFilter === ty ? 'var(--brand)' : 'var(--border)'}`, background: typeFilter === ty ? 'var(--success-bg)' : 'var(--surface)', color: typeFilter === ty ? 'var(--brand-ink)' : 'var(--text-muted)' }}>{ty === 'all' ? t('cust.all_types') : t('cust.' + ty, ty)}</button>
               ))}
             </div>
             {eligiblePreview && (
@@ -214,7 +214,7 @@ function BatchFormContent({ onClose }) {
           <span style={labelStyle}>{t('cust.customer_type')}</span>
           <div style={{ display: 'flex', gap: '8px' }}>
             {['residential', 'commercial'].map((ty) => (
-              <button type="button" key={ty} onClick={() => setCustomerType(ty)} style={{ flex: 1, padding: '9px', borderRadius: 'var(--radius-sm)', fontWeight: 700, fontSize: '13px', cursor: 'pointer', textTransform: 'capitalize', border: `1px solid ${customerType === ty ? 'var(--brand)' : 'var(--border)'}`, background: customerType === ty ? 'var(--success-bg)' : 'var(--surface)', color: customerType === ty ? 'var(--brand)' : 'var(--text-muted)' }}>{ty === 'all' ? t('cust.all_types') : t('cust.' + ty, ty)}</button>
+              <button type="button" key={ty} onClick={() => setCustomerType(ty)} style={{ flex: 1, padding: '9px', borderRadius: 'var(--radius-sm)', fontWeight: 700, fontSize: '13px', cursor: 'pointer', textTransform: 'capitalize', border: `1px solid ${customerType === ty ? 'var(--brand)' : 'var(--border)'}`, background: customerType === ty ? 'var(--success-bg)' : 'var(--surface)', color: customerType === ty ? 'var(--brand-ink)' : 'var(--text-muted)' }}>{ty === 'all' ? t('cust.all_types') : t('cust.' + ty, ty)}</button>
             ))}
           </div>
         </label>

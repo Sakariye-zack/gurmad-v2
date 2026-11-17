@@ -13,14 +13,14 @@ export default function PrintLetterhead({ title, subtitle }) {
         .print-letterhead { display: none; }
         @media print {
           .print-letterhead { display: flex; justify-content: space-between; align-items: flex-end; gap: 24px;
-            padding-bottom: 12px; margin-bottom: 18px; border-bottom: 4px solid #3DAA35; box-shadow: 0 3px 0 #F5A623;
-            color: #1B1F16; background: #fff; }
+            padding-bottom: 12px; margin-bottom: 18px; border-bottom: 4px solid #3EAF2C; box-shadow: 0 3px 0 #F8A41E;
+            color: #0F172A; background: #fff; }
           .print-letterhead img { height: 54px; width: auto; display: block; margin-bottom: 6px; }
-          .print-letterhead .pl-name { font-size: 18px; font-weight: 800; }
-          .print-letterhead .pl-tag { font-size: 12px; color: #3DAA35; }
+          .print-letterhead .pl-name { font-size: 18px; font-weight: 700; font-family: 'Poppins', 'Inter', sans-serif; }
+          .print-letterhead .pl-tag { font-size: 12px; color: #14532D; }
           .print-letterhead .pl-doc { text-align: right; }
-          .print-letterhead .pl-title { font-size: 22px; font-weight: 800; color: #3DAA35; letter-spacing: .08em; text-transform: uppercase; }
-          .print-letterhead .pl-sub { font-size: 12px; color: #6B7280; }
+          .print-letterhead .pl-title { font-size: 22px; font-weight: 700; font-family: 'Poppins', 'Inter', sans-serif; color: #14532D; letter-spacing: .08em; text-transform: uppercase; }
+          .print-letterhead .pl-sub { font-size: 12px; color: #64748B; }
         }
       `}</style>
       <div className="print-letterhead" aria-hidden="true">

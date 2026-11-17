@@ -25,7 +25,7 @@ export default function MobileTabBar() {
           to={t.to}
           style={({ isActive }) => ({
             flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '4px',
-            textDecoration: 'none', padding: '6px', color: isActive ? 'var(--brand)' : 'var(--text-muted)',
+            textDecoration: 'none', padding: '6px', color: isActive ? 'var(--brand-ink)' : 'var(--text-muted)',
           })}
         >
           <t.icon size={20} />

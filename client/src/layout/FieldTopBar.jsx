@@ -42,7 +42,7 @@ export default function FieldTopBar() {
         padding: '12px 16px', background: 'var(--surface)', borderBottom: '1px solid var(--border)',
         margin: '-16px -16px 16px',
       }}>
-        <CompanyLogo height={26} fallback={<span style={{ fontWeight: 900, fontSize: '15px', color: 'var(--brand)' }}>{companyName}</span>} />
+        <CompanyLogo height={26} fallback={<span style={{ fontWeight: 900, fontSize: '15px', color: 'var(--brand-ink)' }}>{companyName}</span>} />
         <div style={{ flex: 1, minWidth: 0 }}>
           <div style={{ fontSize: '13px', fontWeight: 700, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
             {user?.full_name || user?.username}

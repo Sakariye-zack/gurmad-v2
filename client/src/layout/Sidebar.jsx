@@ -209,7 +209,7 @@ function NavItemLink({ item, onClick }) {
       style={({ isActive }) => ({
         display: 'flex', alignItems: 'center', gap: '10px', padding: '9px 12px',
         borderRadius: 'var(--radius-sm)', textDecoration: 'none', fontWeight: 700, fontSize: '13px',
-        color: isActive ? 'var(--brand)' : 'var(--text-muted)',
+        color: isActive ? 'var(--brand-ink)' : 'var(--text-muted)',
         background: isActive ? 'var(--success-bg)' : 'transparent',
       })}
     >

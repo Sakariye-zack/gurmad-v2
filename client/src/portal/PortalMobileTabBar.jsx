@@ -41,7 +41,7 @@ export default function PortalMobileTabBar() {
           style={({ isActive }) => ({
             flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '4px',
             textDecoration: 'none', padding: '6px', minHeight: '44px', justifyContent: 'center',
-            color: isActive ? 'var(--brand)' : 'var(--text-muted)',
+            color: isActive ? 'var(--brand-ink)' : 'var(--text-muted)',
           })}
         >
           <t.icon size={20} />

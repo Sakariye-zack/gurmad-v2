@@ -257,7 +257,7 @@ function CollectorsTab({ period, customStart, customEnd }) {
             <td style={cellStyle} className="tabular-nums">{r.km_driven != null ? r.km_driven.toFixed(1) : '—'}</td>
             <td style={cellStyle} className="tabular-nums">{r.first_visit_at || '—'}</td>
             <td style={cellStyle} className="tabular-nums">{r.last_visit_at || '—'}</td>
-            <td style={cellStyle} className="no-print"><span style={{ color: 'var(--brand)', fontWeight: 700, fontSize: '12px' }}>{t('rep.col.viewDays')}</span></td>
+            <td style={cellStyle} className="no-print"><span style={{ color: 'var(--brand-ink)', fontWeight: 700, fontSize: '12px' }}>{t('rep.col.viewDays')}</span></td>
           </tr>
         ))}
       </DataTable>
@@ -552,6 +552,6 @@ function tabButtonStyle(active) {
   return {
     padding: '8px 14px', borderRadius: 'var(--radius-sm)', border: 'none', cursor: 'pointer',
     fontWeight: 700, fontSize: '13px', background: active ? 'var(--brand)' : 'transparent',
-    color: active ? '#fff' : 'var(--text-muted)',
+    color: active ? 'var(--on-brand)' : 'var(--text-muted)',
   };
 }

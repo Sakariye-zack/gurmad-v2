@@ -116,7 +116,7 @@ export default function PortalShell() {
               style={({ isActive }) => ({
                 display: 'flex', alignItems: 'center', gap: '6px', padding: '10px 12px',
                 fontSize: '13px', fontWeight: 700, textDecoration: 'none', whiteSpace: 'nowrap',
-                color: isActive ? 'var(--brand)' : 'var(--text-muted)',
+                color: isActive ? 'var(--brand-ink)' : 'var(--text-muted)',
                 borderBottom: isActive ? '2px solid var(--brand)' : '2px solid transparent',
               })}
             >
@@ -153,7 +153,7 @@ const bellBtnStyle = {
 };
 
 const badgeStyle = {
-  position: 'absolute', top: '-4px', right: '-6px', background: 'var(--danger, #DC2626)', color: '#fff',
+  position: 'absolute', top: '-4px', right: '-6px', background: 'var(--danger)', color: 'var(--on-danger)',
   fontSize: '10px', fontWeight: 800, borderRadius: '999px', padding: '1px 5px', lineHeight: '1.4',
   minWidth: '16px', textAlign: 'center',
 };

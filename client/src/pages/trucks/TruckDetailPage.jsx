@@ -165,7 +165,7 @@ function PhotoBlock({ truck }) {
       <TruckPhoto path={path} size={88} radius="var(--radius-md)" />
       <RoleGate roles={['admin', 'gudoomiye']}>
         <button type="button" onClick={() => input.current?.click()} disabled={upload.isPending}
-          style={{ display: 'inline-flex', gap: '4px', alignItems: 'center', background: 'none', border: 'none', color: 'var(--brand)', fontSize: '11px', fontWeight: 700, cursor: 'pointer', padding: 0 }}>
+          style={{ display: 'inline-flex', gap: '4px', alignItems: 'center', background: 'none', border: 'none', color: 'var(--brand-ink)', fontSize: '11px', fontWeight: 700, cursor: 'pointer', padding: 0 }}>
           <Camera size={12} /> {upload.isPending ? '…' : t('fleet.truck.photo')}
         </button>
         <input ref={input} type="file" accept="image/jpeg,image/png,image/webp" style={{ display: 'none' }}
@@ -360,7 +360,7 @@ const kpiGrid = { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax
 const tabBar = { display: 'flex', gap: '4px', overflowX: 'auto', borderBottom: '1px solid var(--border)', marginBottom: '14px', WebkitOverflowScrolling: 'touch' };
 const tabBtn = (active) => ({
   background: 'none', border: 'none', borderBottom: `2px solid ${active ? 'var(--brand)' : 'transparent'}`, padding: '9px 12px',
-  fontWeight: 700, fontSize: '13px', color: active ? 'var(--brand)' : 'var(--text-muted)', cursor: 'pointer', whiteSpace: 'nowrap', flexShrink: 0,
+  fontWeight: 700, fontSize: '13px', color: active ? 'var(--brand-ink)' : 'var(--text-muted)', cursor: 'pointer', whiteSpace: 'nowrap', flexShrink: 0,
 });
 const backLinkStyle = {
   display: 'inline-flex', alignItems: 'center', gap: '6px', background: 'none', border: 'none',

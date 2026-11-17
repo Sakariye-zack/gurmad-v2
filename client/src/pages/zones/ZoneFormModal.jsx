@@ -132,7 +132,7 @@ function ZoneFormModalContent({ onClose, zone }) {
                     padding: '6px 12px', borderRadius: '999px', fontSize: '12px', fontWeight: 700, cursor: 'pointer',
                     border: `1px solid ${active ? 'var(--brand)' : 'var(--border)'}`,
                     background: active ? 'var(--success-bg)' : 'var(--surface)',
-                    color: active ? 'var(--brand)' : 'var(--text-muted)',
+                    color: active ? 'var(--brand-ink)' : 'var(--text-muted)',
                   }}
                 >
                   {d}

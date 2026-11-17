@@ -14,7 +14,7 @@ export default function DataTable({ columns, children, loading, error, onRetry, 
 
   return (
     <div style={{ overflowX: 'auto', border: '1px solid var(--border)', borderRadius: 'var(--radius-md)' }}>
-      <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px' }}>
+      <table className="gv-table" style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px' }}>
         <thead>
           <tr style={{ background: 'var(--bg)', borderBottom: '1px solid var(--border)' }}>
             {columns.map((c, i) => (

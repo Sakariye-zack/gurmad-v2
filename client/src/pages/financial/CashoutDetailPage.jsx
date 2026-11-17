@@ -107,7 +107,7 @@ export default function CashoutDetailPage() {
       <div className="co-hero">
         <div style={{ minWidth: 0 }}>
           <h1>
-            <Wallet2 size={24} color="var(--brand)" /> {cashout.cashout_number}
+            <Wallet2 size={24} color="var(--brand-ink)" /> {cashout.cashout_number}
             <StatusChip status={cashout.status} />
             <VarianceChip status={v} />
             {cashout.needs_admin && cashout.status === 'pending' && <NeedsAdminChip />}
@@ -271,7 +271,7 @@ function BreakdownCard({ cashout, onViewTransactions }) {
   return (
     <div className="co-card">
       <div className="co-card-head">
-        <h3><Coins size={16} color="var(--brand)" /> {t('co2.perCurrency')}</h3>
+        <h3><Coins size={16} color="var(--brand-ink)" /> {t('co2.perCurrency')}</h3>
         <button type="button" onClick={onViewTransactions} className="co-linkbtn" style={linkBtn}><List size={12} /> {t('fin.view_transactions')}</button>
       </div>
       <div className="co-card-body" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>

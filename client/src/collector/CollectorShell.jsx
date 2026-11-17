@@ -116,7 +116,7 @@ export default function CollectorShell() {
         position: 'sticky', top: 0, zIndex: 40, display: 'flex', alignItems: 'center', gap: '10px',
         padding: '12px 16px', background: 'var(--surface)', borderBottom: '1px solid var(--border)',
       }}>
-        <CompanyLogo height={26} fallback={<span style={{ fontWeight: 900, fontSize: '15px', color: 'var(--brand)' }}>{companyName}</span>} />
+        <CompanyLogo height={26} fallback={<span style={{ fontWeight: 900, fontSize: '15px', color: 'var(--brand-ink)' }}>{companyName}</span>} />
         <div style={{ flex: 1, minWidth: 0 }}>
           <div style={{ fontSize: '13px', fontWeight: 700, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
             {user?.full_name || user?.username}
@@ -171,13 +171,13 @@ function NavTab({ to, icon: Icon, label, end, badge }) {
     <NavLink to={to} end={end} style={({ isActive }) => ({
       display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '4px',
       padding: '8px 20px', minWidth: '64px', minHeight: '44px', textDecoration: 'none',
-      color: isActive ? 'var(--brand)' : 'var(--text-muted)', fontWeight: 700, fontSize: '11px', position: 'relative',
+      color: isActive ? 'var(--brand-ink)' : 'var(--text-muted)', fontWeight: 700, fontSize: '11px', position: 'relative',
     })}>
       <div style={{ position: 'relative' }}>
         <Icon size={22} />
         {badge > 0 && (
           <span style={{
-            position: 'absolute', top: '-6px', right: '-8px', background: 'var(--danger)', color: '#fff',
+            position: 'absolute', top: '-6px', right: '-8px', background: 'var(--danger)', color: 'var(--on-danger)',
             borderRadius: '10px', fontSize: '10px', fontWeight: 800, minWidth: '16px', height: '16px',
             display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '0 3px',
           }}>{badge}</span>

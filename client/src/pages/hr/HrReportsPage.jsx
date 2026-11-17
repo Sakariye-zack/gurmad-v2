@@ -138,6 +138,6 @@ function tabButtonStyle(active) {
   return {
     padding: '8px 14px', borderRadius: 'var(--radius-sm)', border: 'none', cursor: 'pointer',
     fontWeight: 700, fontSize: '13px', background: active ? 'var(--brand)' : 'transparent',
-    color: active ? '#fff' : 'var(--text-muted)',
+    color: active ? 'var(--on-brand)' : 'var(--text-muted)',
   };
 }

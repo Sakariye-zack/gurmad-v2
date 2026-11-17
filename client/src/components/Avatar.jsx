@@ -34,7 +34,7 @@ export default function Avatar({ name, size = 32, version = 0, style }) {
     <div
       style={{
         width: dim, height: dim, borderRadius: '50%', flexShrink: 0,
-        background: 'var(--brand)', color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center',
+        background: 'var(--brand)', color: 'var(--on-brand)', display: 'flex', alignItems: 'center', justifyContent: 'center',
         fontSize: `${Math.max(11, size * 0.4)}px`, fontWeight: 800, letterSpacing: '0.01em',
         ...style,
       }}

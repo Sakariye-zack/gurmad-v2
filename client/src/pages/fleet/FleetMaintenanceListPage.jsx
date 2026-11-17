@@ -113,7 +113,7 @@ function ReceiptUploadButton({ id }) {
   const toast = useToast();
   const upload = useUploadReceipt();
   return (
-    <label style={{ fontSize: '12px', fontWeight: 700, color: 'var(--brand)', cursor: 'pointer' }}>
+    <label style={{ fontSize: '12px', fontWeight: 700, color: 'var(--brand-ink)', cursor: 'pointer' }}>
       {upload.isPending ? '…' : t('fleet.common.upload')}
       <input type="file" accept="image/jpeg,image/png,image/webp,application/pdf" style={{ display: 'none' }}
         onChange={async (e) => {

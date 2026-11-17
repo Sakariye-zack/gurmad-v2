@@ -13,7 +13,7 @@ export default function StatCard({ label, value, sub, icon: Icon, accent = 'var(
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
         <div>
           <div style={{ fontSize: '12px', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.03em' }}>{label}</div>
-          <div className="tabular-nums" style={{ fontSize: '26px', fontWeight: 800, marginTop: '6px' }}>{value}</div>
+          <div className="tabular-nums gv-figure" style={{ fontSize: '26px', fontWeight: 600, marginTop: '6px' }}>{value}</div>
           {sub && <div style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '4px' }}>{sub}</div>}
         </div>
         {Icon && <Icon size={20} color={accent} style={{ flexShrink: 0 }} />}

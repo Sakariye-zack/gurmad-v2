@@ -99,7 +99,7 @@ export default function PortalAccountSecurity() {
 
           <PortalCard style={{ marginTop: '16px' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '6px' }}>
-              <ShieldAlert size={16} color="#DC2626" />
+              <ShieldAlert size={16} color="var(--danger)" />
               <h3 style={{ margin: 0, fontSize: '14px' }}>{t('security.logoutAll')}</h3>
             </div>
             <p style={{ margin: '0 0 12px', fontSize: '13px', color: 'var(--text-muted)' }}>
@@ -127,7 +127,7 @@ export default function PortalAccountSecurity() {
 function tabStyle(isActive) {
   return {
     padding: '8px 4px', marginRight: '20px', fontSize: '13px', fontWeight: 700, textDecoration: 'none',
-    color: isActive ? 'var(--brand)' : 'var(--text-muted)',
+    color: isActive ? 'var(--brand-ink)' : 'var(--text-muted)',
     borderBottom: isActive ? '2px solid var(--brand)' : '2px solid transparent',
   };
 }

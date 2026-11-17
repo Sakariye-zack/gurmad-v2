@@ -27,16 +27,8 @@
          browser-tab icon for the plain (non-installed) staff app too. -->
     <link rel="icon" href="/icon-192.png" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
-    <!-- Fleet-manifest login redesign (user-requested "not AI-generated,
-         fits waste collection"). Scoped to the 3 login screens only via
-         inline fontFamily there — the app-wide --font-display/--font-body
-         tokens in design-system/tokens.css are untouched, so no other
-         page's typography changes. Oswald = condensed industrial display
-         face (route-signage feel); JetBrains Mono = manifest/dispatch
-         data labels. -->
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Oswald:wght@500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet" />
+    <!-- Brand fonts (Inter + Poppins) are bundled locally via @fontsource
+         (src/main.jsx) — no Google Fonts requests (privacy/CSP). -->
   </head>
   <body>
     <div id="root"></div>

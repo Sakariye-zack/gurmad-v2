@@ -137,7 +137,7 @@ export default function SettingsPage() {
               <input
                 type="file" accept="image/png,image/jpeg" capture="environment"
                 onChange={(e) => setLogoFile(e.target.files?.[0] || null)}
-                style={{ ...inputStyle, width: 'auto', flex: '1 1 200px' }}
+                style={{ ...inputStyle, width: 'auto', flex: '1 1 200px', minWidth: 0, maxWidth: '100%' }}
               />
               <Button type="button" variant="secondary" onClick={handleLogoUpload} disabled={!logoFile || updateLogo.isPending}>
                 {updateLogo.isPending ? 'Uploading…' : 'Upload Logo'}

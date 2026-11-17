@@ -503,4 +503,4 @@ const dayChipStyle = { fontSize: '11px', padding: '1px 6px', borderRadius: '999p
 const chipStyle = (c) => ({ fontSize: '11px', fontWeight: 700, padding: '2px 8px', borderRadius: '999px', color: c, border: `1px solid ${c}`, whiteSpace: 'nowrap' });
 const warnHeadStyle = { display: 'flex', alignItems: 'center', gap: '8px', width: '100%', background: 'none', border: 'none', padding: '2px 0', cursor: 'pointer', color: 'var(--text)', fontWeight: 700, fontSize: '13px', fontFamily: 'inherit' };
 const rowItemStyle = { display: 'flex', flexWrap: 'wrap', gap: '8px', justifyContent: 'space-between', fontSize: '12px' };
-const linkStyle = { color: 'var(--brand)', fontWeight: 700, whiteSpace: 'nowrap' };
+const linkStyle = { color: 'var(--brand-ink)', fontWeight: 700, whiteSpace: 'nowrap' };

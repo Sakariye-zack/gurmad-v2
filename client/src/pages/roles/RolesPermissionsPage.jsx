@@ -129,7 +129,7 @@ export default function RolesPermissionsPage() {
                 width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px',
                 padding: '10px 12px', border: 'none', borderRadius: 'var(--radius-sm)', cursor: 'pointer', marginBottom: '2px',
                 background: r.id === selectedId ? 'var(--success-bg)' : 'transparent',
-                color: r.id === selectedId ? 'var(--brand)' : 'var(--text)', fontWeight: 700, fontSize: '13px', textAlign: 'left',
+                color: r.id === selectedId ? 'var(--brand-ink)' : 'var(--text)', fontWeight: 700, fontSize: '13px', textAlign: 'left',
               }}
             >
               <span>{r.label}</span>

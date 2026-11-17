@@ -9,7 +9,8 @@ import LanguageToggle from '../../components/LanguageToggle.jsx';
 import { deriveKeyFromToken } from '../lib/collectorCrypto.js';
 import {
   DISPLAY_FONT, MONO_FONT, hazardTape, dispatchFieldLabelStyle, dispatchInputStyle, dispatchFocusRing,
-  IsoTruck, DispatchMedallion,
+  DispatchMedallion, AuthBanner, HERO_IMAGES,
+  authCardStyle, authEyebrowStyle, authTitleStyle, authSubtitleStyle, authPrimaryButtonStyle, authFooterStyle,
 } from '../../components/dispatchAuthKit.jsx';
 
 // Screen 6.1 (Decisions §17). Reuses useAuth().login() exactly as the
@@ -22,8 +23,8 @@ import {
 // Visual design shares the same "fleet dispatch manifest" kit as
 // pages/Login.jsx and portal/pages/PortalLogin.jsx (dispatchAuthKit.jsx)
 // — single-column, no split hero (this screen is always mobile-width by
-// design), with the isometric truck shown small and low as a field-app
-// badge rather than a full illustration. Zero functional change from the
+// design), with a compact crop of the brand hero image (truck in frame)
+// above the card. Zero functional change from the
 // original: identical login()/deriveKeyFromToken()/navigate calls.
 export default function LoginScreen() {
   const { login, loading } = useAuth();
@@ -64,11 +65,11 @@ export default function LoginScreen() {
 
   if (!navigator.onLine) {
     return (
-      <div style={{ minHeight: '100vh', display: 'flex', flexDirection: 'column', background: 'var(--bg)' }}>
-        <div style={{ height: '8px', background: hazardTape, flexShrink: 0 }} />
+      <div className="gv-auth-page">
+        <div style={{ height: '4px', background: hazardTape, flexShrink: 0 }} />
         <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '16px' }}>
-          <div style={{ background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: '8px', padding: '28px', textAlign: 'center', maxWidth: '340px' }}>
-            <h3 style={{ fontFamily: DISPLAY_FONT, textTransform: 'uppercase' }}>{t('collector.login.noConnection')}</h3>
+          <div style={{ ...authCardStyle, padding: '28px', textAlign: 'center', maxWidth: '340px' }}>
+            <h3 style={{ fontFamily: DISPLAY_FONT }}>{t('collector.login.noConnection')}</h3>
             <p style={{ color: 'var(--text-muted)', fontSize: '13px', fontFamily: MONO_FONT }}>{t('collector.login.connect')}</p>
           </div>
         </div>
@@ -77,36 +78,30 @@ export default function LoginScreen() {
   }
 
   return (
-    <div style={{ minHeight: '100vh', display: 'flex', flexDirection: 'column', background: 'var(--bg)' }}>
-      <div style={{ height: '8px', background: hazardTape, flexShrink: 0 }} />
+    <div className="gv-auth-page">
+      <div style={{ height: '4px', background: hazardTape, flexShrink: 0 }} />
 
       <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '16px', position: 'relative', overflow: 'hidden' }}>
         <div style={{ position: 'absolute', top: '10px', right: '10px', zIndex: 2 }}><LanguageToggle /></div>
-        <div style={{ position: 'relative', width: '100%', maxWidth: '360px' }}>
+        <div className="gv-auth-card" style={{ position: 'relative', width: '100%', maxWidth: '380px' }}>
+          <AuthBanner src={HERO_IMAGES.collector} />
           <div
-            style={{
-              background: 'var(--surface)',
-              border: '1px solid var(--border)',
-              borderLeft: '6px solid var(--brand)',
-              borderRadius: '8px',
-              boxShadow: '0 16px 40px -14px rgba(0, 0, 0, 0.22)',
-              padding: '30px 26px 26px',
-            }}
+            style={{ ...authCardStyle, padding: '30px 26px 26px' }}
           >
             <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '20px' }}>
-              <MapPin size={12} color="var(--accent)" />
-              <span style={{ fontFamily: MONO_FONT, fontSize: '10px', fontWeight: 700, letterSpacing: '0.14em', color: 'var(--text-muted)' }}>
+              <MapPin size={14} color="var(--accent-ink)" />
+              <span style={authEyebrowStyle}>
                 {t('collector.login.appLabel')}
               </span>
             </div>
 
             <div style={{ display: 'flex', alignItems: 'center', gap: '14px', marginBottom: '24px' }}>
-              <DispatchMedallion fallback={<TruckIcon size={22} color="var(--brand)" />} />
+              <DispatchMedallion fallback={<TruckIcon size={22} color="var(--brand-ink)" />} />
               <div>
-                <h1 style={{ fontFamily: DISPLAY_FONT, fontSize: '22px', fontWeight: 700, letterSpacing: '0.01em', textTransform: 'uppercase', lineHeight: 1.05, color: 'var(--text)' }}>
+                <h1 style={{ ...authTitleStyle, fontSize: '22px' }}>
                   {t('collector.role')}
                 </h1>
-                <div style={{ fontFamily: MONO_FONT, fontSize: '10.5px', color: 'var(--text-muted)', marginTop: '3px' }}>
+                <div style={authSubtitleStyle}>
                   {t('collector.login.fieldUnit', undefined, { company: companyName })}
                 </div>
               </div>
@@ -114,7 +109,7 @@ export default function LoginScreen() {
 
             <form onSubmit={submit} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
               <div>
-                <label style={dispatchFieldLabelStyle}>[ {t('login.username')} ]</label>
+                <label style={dispatchFieldLabelStyle}>{t('login.username')}</label>
                 <input
                   autoFocus
                   value={username}
@@ -125,7 +120,7 @@ export default function LoginScreen() {
                 />
               </div>
               <div>
-                <label style={dispatchFieldLabelStyle}>[ {t('login.password')} ]</label>
+                <label style={dispatchFieldLabelStyle}>{t('login.password')}</label>
                 <input
                   type="password"
                   value={password}
@@ -137,7 +132,7 @@ export default function LoginScreen() {
               </div>
 
               {error && (
-                <div style={{ background: 'var(--danger-bg)', color: 'var(--danger)', padding: '10px 12px', borderRadius: '4px', fontSize: '13px', fontFamily: MONO_FONT }}>
+                <div style={{ background: 'var(--danger-bg)', color: 'var(--danger)', padding: '10px 12px', borderRadius: '10px', fontSize: '13px', fontFamily: MONO_FONT }}>
                   {error}
                 </div>
               )}
@@ -145,32 +140,16 @@ export default function LoginScreen() {
               <button
                 type="submit"
                 disabled={loading}
-                style={{
-                  marginTop: '4px', width: '100%', minHeight: '48px', padding: '14px 16px', border: 'none', borderRadius: '5px',
-                  background: 'linear-gradient(180deg, var(--brand), var(--brand-dark))', color: '#fff',
-                  boxShadow: '0 1px 0 rgba(255,255,255,0.25) inset, 0 8px 18px -6px color-mix(in srgb, var(--brand) 60%, transparent)',
-                  fontFamily: DISPLAY_FONT, fontSize: '15px', fontWeight: 700, letterSpacing: '0.06em', textTransform: 'uppercase',
-                  display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px',
-                  cursor: loading ? 'not-allowed' : 'pointer', opacity: loading ? 0.65 : 1,
-                }}
+                className="gv-auth-submit"
+                style={{ ...authPrimaryButtonStyle(loading), marginTop: '4px' }}
               >
                 {loading ? t('collector.reauth.signingIn') : t('login.signIn')}
-                {!loading && <ChevronRight size={17} strokeWidth={3} />}
+                {!loading && <ChevronRight size={17} strokeWidth={2.5} />}
               </button>
             </form>
-
-            <div style={{ height: '70px', marginTop: '18px', position: 'relative', opacity: 0.9 }}>
-              <IsoTruck style={{ position: 'absolute', bottom: '-46px', left: '50%', transform: 'translateX(-50%) scale(0.42)', filter: 'drop-shadow(0 10px 12px rgba(0,0,0,0.3))' }} />
-            </div>
           </div>
 
-          <div
-            style={{
-              display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px',
-              fontFamily: MONO_FONT, fontSize: '10px', letterSpacing: '0.1em', color: 'var(--text-muted)',
-              marginTop: '18px', textTransform: 'uppercase', textAlign: 'center',
-            }}
-          >
+          <div style={authFooterStyle}>
             {t('login.footer')}
           </div>
         </div>

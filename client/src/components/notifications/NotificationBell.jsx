@@ -31,7 +31,7 @@ export default function NotificationBell({ to = '/notifications' }) {
       <Bell size={18} />
       {count > 0 && (
         <span style={{
-          position: 'absolute', top: '2px', right: '2px', background: 'var(--danger)', color: '#fff',
+          position: 'absolute', top: '2px', right: '2px', background: 'var(--danger)', color: 'var(--on-danger)',
           borderRadius: '10px', fontSize: '10px', fontWeight: 800, minWidth: '16px', height: '16px',
           display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '0 3px',
         }}>{count > 99 ? '99+' : count}</span>
