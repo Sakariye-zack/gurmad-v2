@@ -42,6 +42,15 @@ test('unit: code generation, salted hash, verify, state', () => {
   assert.equal(pa.verifyCode(c, h1), true);
   assert.equal(pa.verifyCode(wrongOf(c), h1), false);
   assert.equal(pa.verifyCode('12345', h1), false);
+  // P2-13: keyed (HMAC-SHA256 with a server secret) — a different secret fails
+  assert.ok(h1.startsWith('h256$'));
+  const k = pa.hashCode(c, 'secret-one');
+  assert.equal(pa.verifyCode(c, k, 'secret-one'), true);
+  assert.equal(pa.verifyCode(c, k, 'secret-two'), false, 'useless without the server secret');
+  // legacy unkeyed format (local builds only) still verifies
+  const crypto = require('crypto');
+  const legacy = `s256$abc$${crypto.createHash('sha256').update(`abc:${c}`).digest('hex')}`;
+  assert.equal(pa.verifyCode(c, legacy), true);
   const future = new Date(Date.now() + 86400000);
   assert.equal(pa.activationState({ activation_attempts: 0, activation_code_hash: h1, activation_expires_at: future }), 'pending');
   assert.equal(pa.activationState({ activation_attempts: 5, activation_code_hash: h1, activation_expires_at: future }), 'locked');

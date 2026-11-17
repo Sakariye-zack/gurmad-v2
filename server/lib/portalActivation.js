@@ -17,17 +17,33 @@ function generateCode() {
   return String(crypto.randomInt(0, 1000000)).padStart(6, '0');
 }
 
-function hashCode(code) {
+// Review round P2-13: keyed hash — HMAC-SHA256 with a server secret
+// (ACTIVATION_CODE_SECRET, else the JWT secret the server already refuses
+// to start without) over a per-code random salt, so a leaked DB row alone
+// is not enough to brute-force the 10^6 code space. Stored as
+// h256$salt$hex. The older unkeyed s256$salt$hex format still verifies
+// (only ever issued by earlier local builds — never deployed).
+function codeSecret() {
+  const s = process.env.ACTIVATION_CODE_SECRET || process.env.JWT_SECRET;
+  if (!s) throw new Error('No server secret configured for activation codes.');
+  return s;
+}
+const hmacHex = (secret, salt, code) => crypto.createHmac('sha256', secret).update(`${salt}:${code}`).digest('hex');
+
+function hashCode(code, secret = codeSecret()) {
   const salt = crypto.randomBytes(16).toString('hex');
-  const h = crypto.createHash('sha256').update(`${salt}:${code}`).digest('hex');
-  return `s256$${salt}$${h}`;
+  return `h256$${salt}$${hmacHex(secret, salt, code)}`;
 }
 
-function verifyCode(code, stored) {
+function verifyCode(code, stored, secret) {
   if (typeof code !== 'string' || !CODE_RE.test(code) || typeof stored !== 'string') return false;
   const [scheme, salt, hex] = stored.split('$');
-  if (scheme !== 's256' || !salt || !hex) return false;
-  const a = Buffer.from(crypto.createHash('sha256').update(`${salt}:${code}`).digest('hex'), 'hex');
+  if (!salt || !hex) return false;
+  let calc;
+  if (scheme === 'h256') calc = hmacHex(secret || codeSecret(), salt, code);
+  else if (scheme === 's256') calc = crypto.createHash('sha256').update(`${salt}:${code}`).digest('hex');
+  else return false;
+  const a = Buffer.from(calc, 'hex');
   const b = Buffer.from(hex, 'hex');
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
