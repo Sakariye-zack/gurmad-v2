@@ -1,29 +1,59 @@
 /* Gurmad V2 — Design Tokens
    Source of truth: GURMAD_V2/03_UI_UX/Design_System.md §2-4
-   Palette extracted from the official Gurmad logo (green "g" mark +
-   orange "urmad" wordmark on a mint-white ground) — see §2.1 note below.
-   Light palette on :root; dark overrides via prefers-color-scheme and
-   an explicit [data-theme] override, per the artifact-design convention
-   this whole program has followed. */
+
+   ── GURMAD WASTE brand (owner spec, 2026-11) ─────────────────────────
+   Primary Green  #3EAF2C   Secondary Orange #F8A41E   Deep Green #14532D
+   Light Green    #F0FDF4   Background       #F8FAFC   Text #0F172A / #64748B
+   Typography: Inter (interface) + Poppins (headings/titles/KPI figures),
+   bundled locally via @fontsource (see main.jsx) — no Google Fonts requests.
+
+   CONTRAST RULES (WCAG AA, verified by script — see brand report):
+   - White text on #3EAF2C is only 2.85:1, so primary-green FILLS carry
+     --on-brand (#0F172A, 6.27:1), never white.
+   - Green TEXT / links / active-nav labels / icons on light surfaces use
+     --brand-ink (#14532D, 9.11:1 on white), never --brand.
+   - --brand-strong (#2D8520, 4.68:1 on white) is the documented darker
+     green for the keyboard focus ring and any fill that must carry white.
+   - Orange text uses --accent-ink (#9A5800); #F8A41E is fill/accent only.
+
+   THEME: the brand is a light palette, so light is the default for every
+   visitor without a saved choice (lib/theme.js pins data-theme="light");
+   the dark theme below is derived from the same brand and is opt-in via
+   the theme toggle (saved in localStorage). */
 
 :root {
-  --brand: #4caf3f;        /* logo green — primary brand color */
-  --brand-dark: #2e7d32;   /* darker green — hover/active states */
-  --accent: #f5a623;       /* logo orange — secondary/wordmark accent */
-  --accent-dark: #d6870f;
-  --bg: #f4f8f0;           /* logo's mint-white ground */
+  --brand: #3eaf2c;          /* Primary Green — fills, accents, indicators */
+  --brand-hover: #36a126;    /* hover/pressed fill under --on-brand text (5.34:1) */
+  --brand-dark: #14532d;     /* Deep Green — heading accents, active states, text */
+  --brand-ink: #14532d;      /* green text/links/icons on light surfaces */
+  --brand-strong: #2d8520;   /* darker green: focus ring, white-text fills */
+  --brand-soft: #f0fdf4;     /* Light Green — subtle surfaces, selected rows, chips */
+  --on-brand: #0f172a;       /* text on --brand fills */
+  --accent: #f8a41e;         /* Secondary Orange — highlights */
+  --accent-hover: #e58e0b;
+  --accent-dark: #d98a0b;    /* illustration shading only */
+  --accent-ink: #9a5800;     /* orange text on light surfaces (5.57:1) */
+  --accent-soft: #fff7e6;
+  --on-accent: #0f172a;
+  --bg: #f8fafc;
   --surface: #ffffff;
-  --border: #dde5d6;
-  --text: #1c231d;
-  --text-muted: #5b6358;
-  --success: #4caf3f;
-  --success-bg: #e6f5e2;
-  --warning: #d6870f;
-  --warning-bg: #fbf0dd;
-  --danger: #b23a3a;
-  --danger-bg: #fbe9e7;
-  --info: #2563a8;
-  --info-bg: #e5eefa;
+  --surface-2: #f1f5f9;
+  --border: #e2e8f0;
+  --border-strong: #cbd5e1;
+  --input-border: #8592a5;   /* form-field outline, 3.16:1 on white (WCAG 1.4.11) */
+  --text: #0f172a;
+  --text-muted: #64748b;
+  --focus-ring: #2d8520;
+  --success: #15803d;
+  --success-bg: #f0fdf4;
+  --warning: #b45309;
+  --warning-bg: #fff7e6;
+  --danger: #b91c1c;
+  --danger-bg: #fef2f2;
+  --on-danger: #ffffff;
+  --info: #1d4ed8;
+  --info-bg: #eff6ff;
+  --overlay: rgba(15, 23, 42, 0.5);
 
   --radius-sm: 8px;
   --radius-md: 12px;
@@ -35,81 +65,72 @@
   --space-5: 24px;
   --space-6: 32px;
 
-  --font-display: 'Inter', ui-sans-serif, system-ui, sans-serif;
-  --font-body: 'Inter', ui-sans-serif, system-ui, sans-serif;
-  --shadow-sm: 0 1px 2px rgba(28, 35, 29, 0.06);
-  --shadow-md: 0 4px 14px rgba(28, 35, 29, 0.08);
+  --font-display: 'Poppins', 'Inter', ui-sans-serif, system-ui, sans-serif;
+  --font-body: 'Inter', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05), 0 1px 3px rgba(15, 23, 42, 0.04);
+  --shadow-md: 0 4px 6px -2px rgba(15, 23, 42, 0.05), 0 10px 24px -6px rgba(15, 23, 42, 0.1);
+  --ease: cubic-bezier(0.2, 0, 0, 1);
 
   /* Chart palette (Dashboard Trends, Transactions method mix). Categorical
-     slots validated with the dataviz palette validator against --surface
-     in both modes (first three: all-pairs CVD dE >= 9; cash/slsh/zaad/
-     edahab: adjacent). Payment methods keep ONE colour everywhere. */
+     slots re-validated with the dataviz palette validator against the
+     brand surfaces (light #ffffff, dark #111a2b): CVD and normal-vision
+     separation pass in both modes. Payment methods keep ONE colour
+     everywhere. */
   --chart-1: #2a78d6;
   --chart-2: #eb6834;
   --chart-3: #1baf7a;
   --chart-4: #6250d6;
-  --chart-grid: #e7ece2;
-  --chart-axis: #c5cebd;
+  --chart-grid: #e8edf3;
+  --chart-axis: #cbd5e1;
   --method-cash: var(--chart-3);
   --method-slsh: var(--chart-4);
   --method-zaad: var(--chart-2);
   --method-edahab: var(--chart-1);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme='light']) {
-    --brand: #7fc98a;
-    --brand-dark: #5da968;
-    --accent: #f7bb5c;
-    --accent-dark: #e0a23f;
-    --bg: #14170f;
-    --surface: #1b1f16;
-    --border: #2c3325;
-    --text: #e8ebe2;
-    --text-muted: #a3ac97;
-    --success: #7fc98a;
-    --success-bg: #1c3320;
-    --warning: #f7bb5c;
-    --warning-bg: #3a2f13;
-    --danger: #e08a83;
-    --danger-bg: #3a1f1c;
-    --info: #6fa8dc;
-    --info-bg: #1c2c3a;
-    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
-    --shadow-md: 0 4px 14px rgba(0, 0, 0, 0.4);
-    --chart-1: #3987e5;
-    --chart-2: #d95926;
-    --chart-3: #199e70;
-    --chart-4: #9085e9;
-    --chart-grid: #2a3123;
-    --chart-axis: #414a38;
-  }
-}
-
+/* Dark theme — same brand, deep slate neutrals. Opt-in via the toggle. */
 :root[data-theme='dark'] {
-  --brand: #7fc98a;
-  --brand-dark: #5da968;
-  --accent: #f7bb5c;
-  --accent-dark: #e0a23f;
-  --bg: #14170f;
-  --surface: #1b1f16;
-  --border: #2c3325;
-  --text: #e8ebe2;
-  --text-muted: #a3ac97;
-  --success: #7fc98a;
-  --success-bg: #1c3320;
-  --warning: #f7bb5c;
-  --warning-bg: #3a2f13;
-  --danger: #e08a83;
-  --danger-bg: #3a1f1c;
-  --info: #6fa8dc;
-  --info-bg: #1c2c3a;
+  color-scheme: dark;
+  --brand: #4cc23a;
+  --brand-hover: #5fd14c;
+  --brand-dark: #2e8a22;     /* illustration shading / borders in dark */
+  --brand-ink: #7cdb6b;
+  --brand-strong: #7cdb6b;
+  --brand-soft: #10291c;
+  --on-brand: #0f172a;
+  --accent: #f8a41e;
+  --accent-hover: #fbb64a;
+  --accent-dark: #c97f0a;
+  --accent-ink: #fbbf57;
+  --accent-soft: #33240a;
+  --on-accent: #0f172a;
+  --bg: #0b1220;
+  --surface: #111a2b;
+  --surface-2: #17233a;
+  --border: #24324b;
+  --border-strong: #33445f;
+  --input-border: #5b6b84;
+  --text: #e2e8f0;
+  --text-muted: #94a3b8;
+  --focus-ring: #7cdb6b;
+  --success: #4ade80;
+  --success-bg: #0f2a1c;
+  --warning: #fbbf57;
+  --warning-bg: #33240a;
+  --danger: #f87171;
+  --danger-bg: #3a1518;
+  --on-danger: #0f172a;
+  --info: #7ab4ff;
+  --info-bg: #132440;
+  --overlay: rgba(2, 6, 23, 0.7);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --shadow-md: 0 8px 24px -6px rgba(0, 0, 0, 0.5);
   --chart-1: #3987e5;
   --chart-2: #d95926;
   --chart-3: #199e70;
   --chart-4: #9085e9;
-  --chart-grid: #2a3123;
-  --chart-axis: #414a38;
+  --chart-grid: #1e2a40;
+  --chart-axis: #33445f;
 }
 
 * { box-sizing: border-box; }
@@ -121,12 +142,17 @@ body {
   font-family: var(--font-body);
   font-size: 14px;
   line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
-h1, h2, h3 { font-family: var(--font-display); font-weight: 800; margin: 0; text-wrap: balance; }
+::selection { background: color-mix(in srgb, var(--brand) 30%, transparent); }
+h1, h2, h3 { font-family: var(--font-display); font-weight: 600; letter-spacing: -0.01em; margin: 0; text-wrap: balance; }
 h1 { font-size: 28px; }
 h2 { font-size: 22px; }
 h3 { font-size: 18px; }
 .tabular-nums { font-variant-numeric: tabular-nums; }
+/* KPI / hero figures — Poppins, lining numerals. */
+.gv-figure { font-family: var(--font-display); font-weight: 600; letter-spacing: -0.01em; }
 /* color: inherit is the actual fix here — browsers give <button> its own
    default text color (not the body's), unlike every other element, which
    is why an unstyled button anywhere in the app silently rendered
@@ -135,10 +161,19 @@ h3 { font-size: 18px; }
    is the systemic fix so it can't recur anywhere else in the app rather
    than a per-screen patch. */
 button, input, select, textarea { font-family: inherit; font-size: inherit; color: inherit; }
-:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+input::placeholder, textarea::placeholder { color: var(--text-muted); opacity: 1; }
+:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
 }
+
+/* Shared component polish (hover states can't live in inline styles). */
+.gv-btn--primary { box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08); }
+.gv-btn--primary:hover:not(:disabled), .gv-btn--danger:hover:not(:disabled) { filter: brightness(0.94); }
+.gv-btn--secondary:hover:not(:disabled), .gv-btn--ghost:hover:not(:disabled) { box-shadow: inset 0 0 0 999px color-mix(in srgb, var(--text) 5%, transparent); }
+.gv-table tbody tr { transition: background-color 0.15s var(--ease); }
+.gv-table tbody tr:hover { background: color-mix(in srgb, var(--brand-soft) 70%, transparent); }
+a { color: var(--brand-ink); }
 
 /* Top bar: hide the user name on phones (avatar only) so it never overflows a 375px screen. */
 @media (max-width: 480px) { .gv2-topbar-name { display: none; } }
