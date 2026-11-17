@@ -125,7 +125,7 @@ const curOf = (c) => (c === 'SLSH' ? 'SLSH' : 'USD');
 // Transactions / Reports); the cash + electronic buckets of a cashout are
 // exactly the money-received rows of its covered payments. The legacy
 // expected_amount (which also counts debt-marked rows) is unchanged.
-const { bucketForMethod } = require('./moneyReceived');
+const { bucketForMethod, RECEIVED_SQL } = require('./moneyReceived');
 
 async function getCashoutControls(client = pool) {
   const r = await client.query('SELECT cashout_tolerance_usd, cashout_admin_threshold_usd FROM company_settings WHERE id = 1');
@@ -558,7 +558,7 @@ async function listUncoveredPayments({ zoneName = null, cashierId = null, client
                       AND p.created_at >= co2.period_start AND p.created_at < co2.period_end) AS stranded
        FROM payments p
        JOIN v2_users u ON u.id = p.cashier_id AND u.role = 'cashier'
-       WHERE p.created_at >= $1 AND p.status = 'recorded' AND p.method <> 'debt' AND p.cashier_id IS NOT NULL
+       WHERE p.created_at >= $1 AND ${RECEIVED_SQL('p')} AND p.cashier_id IS NOT NULL
          ${where.length ? `AND ${where.join(' AND ')}` : ''}
          AND NOT ${COVERED_SQL('p')}
      ), agg AS (

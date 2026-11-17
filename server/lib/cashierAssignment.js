@@ -23,6 +23,7 @@
 // collected / other channels count money only (debt-marked excluded).
 const { pool } = require('../db');
 const { getInvoiceBalancesBulk, getCurrentExchangeRate } = require('./financialCalculations');
+const { RECEIVED_SQL } = require('./moneyReceived'); // risk fix 6: the one money-received predicate
 
 const PATH_SQL = `concat_ws(' › ', NULLIF(COALESCE(g.name, g.code), ''), NULLIF(z.name, ''), NULLIF(COALESCE(gz.name, gz.code), ''), NULLIF(COALESCE(r.name, r.code), ''))`;
 // Payment value in its invoice's currency ($rate = current SLSH-per-USD fallback).
@@ -58,10 +59,10 @@ async function computeAssignment(cashierId, periodStart, periodEnd, client = poo
                         WHERE p.invoice_id = i.id AND p.created_at < $2
                           AND (p.status = 'recorded' OR (p.reversed_at IS NOT NULL AND p.reversed_at >= $2))), 0) AS paid_before_start,
               COALESCE((SELECT SUM(${PAY_IN_INV_CUR('$4')}) FROM payments p LEFT JOIN exchange_rates er ON er.id = p.exchange_rate_id
-                        WHERE p.invoice_id = i.id AND p.status = 'recorded' AND p.method <> 'debt'
+                        WHERE p.invoice_id = i.id AND ${RECEIVED_SQL('p')}
                           AND p.created_at >= $2 AND p.created_at < $3 AND p.cashier_id = $5), 0) AS collected,
               COALESCE((SELECT SUM(${PAY_IN_INV_CUR('$4')}) FROM payments p LEFT JOIN exchange_rates er ON er.id = p.exchange_rate_id
-                        WHERE p.invoice_id = i.id AND p.status = 'recorded' AND p.method <> 'debt'
+                        WHERE p.invoice_id = i.id AND ${RECEIVED_SQL('p')}
                           AND p.created_at >= $2 AND p.created_at < $3 AND p.cashier_id IS DISTINCT FROM $5), 0) AS other_channels
        FROM invoices i JOIN customers c ON c.id = i.customer_id
        WHERE c.route_id = ANY($1::int[]) AND i.created_at < $3`, params)).rows;
@@ -93,7 +94,7 @@ async function computeAssignment(cashierId, periodStart, periodEnd, client = poo
             COALESCE(SUM(${PAY_IN_INV_CUR('$4')}), 0) AS amount, COALESCE(SUM(p.amount_usd), 0) AS usd, COUNT(*)::int AS n
      FROM payments p JOIN invoices i ON i.id = p.invoice_id JOIN customers c ON c.id = i.customer_id
      LEFT JOIN exchange_rates er ON er.id = p.exchange_rate_id
-     WHERE p.cashier_id = $5 AND p.status = 'recorded' AND p.method <> 'debt'
+     WHERE p.cashier_id = $5 AND ${RECEIVED_SQL('p')}
        AND p.created_at >= $2 AND p.created_at < $3
        AND (c.route_id IS NULL OR NOT (c.route_id = ANY($1::int[])))
      GROUP BY 1`, params)).rows;
