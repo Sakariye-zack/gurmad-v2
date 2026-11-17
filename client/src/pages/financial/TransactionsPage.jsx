@@ -14,7 +14,8 @@ import './finance.css';
 // Scope is decided server-side: cashier = own payments, gudoomiye / zone
 // accountant = their district, admin = all. Reversal stays on the invoice page.
 const PAGE_SIZE = 25;
-const METHOD_COLORS = { cash: '#4caf3f', slsh: '#2e7d32', zaad: '#f5a623', edahab: '#2563a8' };
+// Shared method colours (tokens.css --method-*): the same everywhere, incl. Dashboard Trends.
+const METHOD_COLORS = { cash: 'var(--method-cash)', slsh: 'var(--method-slsh)', zaad: 'var(--method-zaad)', edahab: 'var(--method-edahab)' };
 const EMPTY = { date_from: '', date_to: '', method: '', currency: '', channel: '', status: '' };
 
 // Debts V2: a payment on a standalone debt has no invoice — open the debt instead.
