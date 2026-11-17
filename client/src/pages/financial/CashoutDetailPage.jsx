@@ -194,7 +194,9 @@ export default function CashoutDetailPage() {
         </div>
         <div className="co-side">
           <ShortageCard cashout={cashout} />
-          <StatementsCard cashout={cashout} canUpload={canPrepare} onUpload={() => open('statement')} />
+          <StatementsCard cashout={cashout}
+            canUpload={(isAdmin || role === 'gudoomiye' || role === 'head_of_cashiers') && !!user && user.id !== cashout.cashier_id && user.id !== cashout.head_of_cashiers_id}
+            onUpload={() => open('statement')} />
           <AttachmentsCard cashout={cashout} />
           <TimelineCard cashout={cashout} />
           <PeopleCard cashout={cashout} />
@@ -487,8 +489,15 @@ function StatementsCard({ cashout, canUpload, onUpload }) {
       </div>
       <div className="co-card-body" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
         {list.length === 0 && <div className="co-note">{t('co2.stmt.noneHint')}</div>}
-        {list.length > 0 && <div className="co-list">{list.map((a) => <AttachmentRow key={a.id} attachment={a} cashoutId={cashout.id} />)}</div>}
-        {canUpload && <div><Button variant="secondary" icon={Upload} onClick={onUpload}>{t('co2.stmt.upload')}</Button></div>}
+        {list.length > 0 && <div className="co-list">{list.map((a) => (
+          <div key={a.id}>
+            <AttachmentRow attachment={a} cashoutId={cashout.id} />
+            <div className="co-note" style={{ fontSize: '11px', marginTop: '2px' }}>{t('rf.stmt.uploadedBy', undefined, { name: a.uploaded_by_name || `#${a.uploaded_by}`, when: fmtDateTime(a.uploaded_at) })}</div>
+          </div>
+        ))}</div>}
+        {canUpload
+          ? <div><Button variant="secondary" icon={Upload} onClick={onUpload}>{t('co2.stmt.upload')}</Button></div>
+          : <div className="co-note" style={{ fontSize: '12px' }}>{t('rf.stmt.uploaderRule')}</div>}
       </div>
     </div>
   );
@@ -601,6 +610,9 @@ function AttachmentRow({ attachment, cashoutId }) {
   const [loading, setLoading] = useState(false);
   const [voidOpen, setVoidOpen] = useState(false);
   const [reason, setReason] = useState('');
+  // Review round P2-10: the last statement of an approved cashout needs an override reason.
+  const [needOverride, setNeedOverride] = useState(false);
+  const [override, setOverride] = useState('');
   const voidMut = useVoidAttachment(cashoutId);
   async function handleView() {
     setLoading(true);
@@ -610,8 +622,12 @@ function AttachmentRow({ attachment, cashoutId }) {
   }
   async function handleVoid() {
     if (!reason.trim()) { toast.error(t('fin.a_reason_is_required')); return; }
-    try { await voidMut.mutateAsync({ attachmentId: attachment.id, reason: reason.trim() }); toast.success(t('fin.attachment_removed')); setVoidOpen(false); }
-    catch (err) { toast.error(err.message || t('common.somethingWrong')); }
+    if (needOverride && override.trim().length < 10) { toast.error(t('rf.stmt.overrideShort')); return; }
+    try { await voidMut.mutateAsync({ attachmentId: attachment.id, reason: reason.trim(), overrideReason: needOverride ? override.trim() : undefined }); toast.success(t('fin.attachment_removed')); setVoidOpen(false); }
+    catch (err) {
+      if (err.code === 'STATEMENT_REQUIRED') setNeedOverride(true);
+      toast.error(err.message || t('common.somethingWrong'));
+    }
   }
   return (
     <div>
@@ -622,12 +638,13 @@ function AttachmentRow({ attachment, cashoutId }) {
       <div style={{ display: 'flex', gap: '6px', flexShrink: 0 }}>
         <button type="button" className="co-linkbtn" onClick={handleView} disabled={loading}>{loading ? t('common.loading') : t('fin.view')}</button>
         <RoleGate roles={['admin']}>
-          <button type="button" className="co-linkbtn" style={{ color: 'var(--danger)' }} onClick={() => { setReason(''); setVoidOpen(true); }} aria-label={t('fin.remove')}><Trash2 size={13} /></button>
+          <button type="button" className="co-linkbtn" style={{ color: 'var(--danger)' }} onClick={() => { setReason(''); setOverride(''); setNeedOverride(false); setVoidOpen(true); }} aria-label={t('fin.remove')}><Trash2 size={13} /></button>
         </RoleGate>
       </div>
       <ConfirmDialog open={voidOpen} onClose={() => setVoidOpen(false)} onConfirm={handleVoid} title={t('fin.remove_this_attachment')} danger
         confirmLabel={t('fin.remove')} isLoading={voidMut.isPending}
-        message={<div><p style={{ margin: '0 0 8px' }}>{t('fin.the_file_itself_is_preserved')}</p><input className="co-input" value={reason} onChange={(e) => setReason(e.target.value)} placeholder={t('fin.reason_for_removal')} /></div>} />
+        message={<div><p style={{ margin: '0 0 8px' }}>{t('fin.the_file_itself_is_preserved')}</p><input className="co-input" value={reason} onChange={(e) => setReason(e.target.value)} placeholder={t('fin.reason_for_removal')} />
+          {needOverride && <input className="co-input" style={{ marginTop: '8px' }} value={override} onChange={(e) => setOverride(e.target.value)} placeholder={t('rf.stmt.overrideReason')} />}</div>} />
     </div>
   );
 }

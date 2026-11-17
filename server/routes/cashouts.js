@@ -473,7 +473,11 @@ router.get('/:id', authenticateToken, requireRole(...VIEW_ROLES), async (req, re
     // shortage: the cashier accountability/reconciliation-liability record
     // (new model, this pass) — the correct place a shortage lives.
     const shortage = await pool.query('SELECT * FROM cashout_shortages WHERE cashout_id = $1', [id]);
-    const attachments = await pool.query('SELECT * FROM cashout_attachments WHERE cashout_id = $1 AND voided_at IS NULL ORDER BY uploaded_at ASC', [id]);
+    // Review round P2-9: who uploaded each attachment (statements especially) is shown.
+    const attachments = await pool.query(
+      `SELECT a.*, COALESCE(u.full_name, u.username) AS uploaded_by_name, u.role AS uploaded_by_role
+       FROM cashout_attachments a LEFT JOIN v2_users u ON u.id = a.uploaded_by
+       WHERE a.cashout_id = $1 AND a.voided_at IS NULL ORDER BY a.uploaded_at ASC`, [id]);
     // asOf = cashout.created_at: a historical document must show the exact
     // figures true when it was created, never drift as later payments land
     // inside the same time window (see cashoutCalculations.js's own comment).
@@ -1083,7 +1087,7 @@ router.post('/:id/attachments', authenticateToken, requireRole(...VIEW_ROLES), u
     return res.status(400).json({ error: { message: `document_type must be one of: ${DOCUMENT_TYPES.join(', ')}.`, code: 'VALIDATION' } });
   }
   try {
-    const coRes = await pool.query('SELECT zone_id, status FROM cashouts WHERE id = $1', [id]);
+    const coRes = await pool.query('SELECT zone_id, status, cashier_id, head_of_cashiers_id FROM cashouts WHERE id = $1', [id]);
     if (coRes.rows.length === 0) {
       fs.unlink(req.file.path, () => {});
       return res.status(404).json({ error: { message: 'Cashout not found.', code: 'NOT_FOUND' } });
@@ -1092,6 +1096,13 @@ router.post('/:id/attachments', authenticateToken, requireRole(...VIEW_ROLES), u
     if (myZoneId !== null && coRes.rows[0].zone_id !== myZoneId) {
       fs.unlink(req.file.path, () => {});
       return res.status(404).json({ error: { message: 'Cashout not found.', code: 'NOT_FOUND' } });
+    }
+    // Review round P2-9: a merchant statement is independent evidence — never
+    // uploaded by the cashier whose money it is, nor by the Head of Cashiers
+    // who prepared the cashout.
+    if (documentType === 'merchant_statement' && [coRes.rows[0].cashier_id, coRes.rows[0].head_of_cashiers_id].includes(req.user.id)) {
+      fs.unlink(req.file.path, () => {});
+      return res.status(403).json({ error: { message: 'The cashier or the Head of Cashiers who prepared this cashout cannot upload its merchant statement.', code: 'STATEMENT_UPLOADER_CONFLICT' } });
     }
     const inserted = await pool.query(
       `INSERT INTO cashout_attachments (cashout_id, document_type, original_filename, storage_path, mime_type, file_size, uploaded_by, kind)
@@ -1138,20 +1149,51 @@ router.delete('/:id/attachments/:attachmentId', authenticateToken, requireRole('
   if (id === null || attachmentId === null) return res.status(400).json({ error: { message: 'Invalid id.', code: 'VALIDATION' } });
   const reason = (req.body?.reason || '').trim();
   if (!reason) return res.status(400).json({ error: { message: 'A reason is required to remove an attachment.', code: 'VALIDATION' } });
+  // Review round P2-10: the cashout row is locked FOR UPDATE so a void can
+  // never race an approval; the LAST merchant statement of an approved
+  // cashout that needed one (manual ZAAD/eDahab) cannot be voided unless
+  // the admin also gives override_reason (>= 10 chars), audited as
+  // cashout.statement_void_override.
+  const client = await pool.connect();
   try {
-    const existing = await pool.query('SELECT * FROM cashout_attachments WHERE id = $1 AND cashout_id = $2', [attachmentId, id]);
-    if (existing.rows.length === 0) return res.status(404).json({ error: { message: 'Attachment not found.', code: 'NOT_FOUND' } });
+    await client.query('BEGIN');
+    const coRes = await client.query('SELECT * FROM cashouts WHERE id = $1 FOR UPDATE', [id]);
+    if (!coRes.rows.length) { await client.query('ROLLBACK'); return res.status(404).json({ error: { message: 'Cashout not found.', code: 'NOT_FOUND' } }); }
+    const cashout = coRes.rows[0];
+    const existing = await client.query('SELECT * FROM cashout_attachments WHERE id = $1 AND cashout_id = $2 FOR UPDATE', [attachmentId, id]);
+    if (existing.rows.length === 0) { await client.query('ROLLBACK'); return res.status(404).json({ error: { message: 'Attachment not found.', code: 'NOT_FOUND' } }); }
+    const att = existing.rows[0];
     // A slip that backs a live deposit cannot be removed (void the deposit first).
-    const inUse = await pool.query('SELECT 1 FROM cashout_deposits WHERE attachment_id = $1 AND voided_at IS NULL LIMIT 1', [attachmentId]);
-    if (inUse.rows.length) return res.status(409).json({ error: { message: 'This slip backs a recorded deposit — void that deposit first.', code: 'ATTACHMENT_IN_USE' } });
-    const updated = await pool.query(
+    const inUse = await client.query('SELECT 1 FROM cashout_deposits WHERE attachment_id = $1 AND voided_at IS NULL LIMIT 1', [attachmentId]);
+    if (inUse.rows.length) { await client.query('ROLLBACK'); return res.status(409).json({ error: { message: 'This slip backs a recorded deposit — void that deposit first.', code: 'ATTACHMENT_IN_USE' } }); }
+    let override = null;
+    if (att.kind === 'statement' && !att.voided_at && cashout.status === 'approved' && needsStatement(cashout)) {
+      const others = await client.query(`SELECT COUNT(*)::int AS n FROM cashout_attachments WHERE cashout_id = $1 AND kind = 'statement' AND voided_at IS NULL AND id <> $2`, [id, attachmentId]);
+      if (others.rows[0].n === 0) {
+        const o = typeof req.body?.override_reason === 'string' ? req.body.override_reason.trim() : '';
+        if (o.length < 10) {
+          await client.query('ROLLBACK');
+          return res.status(409).json({ error: { message: 'This is the only merchant statement of an approved cashout with manually recorded ZAAD/eDahab payments. Upload a replacement first, or give an override_reason (at least 10 characters).', code: 'STATEMENT_REQUIRED' } });
+        }
+        override = o.slice(0, 1000);
+      }
+    }
+    const updated = await client.query(
       `UPDATE cashout_attachments SET voided_at = NOW(), voided_by = $1, voided_reason = $2 WHERE id = $3 RETURNING *`,
       [req.user.id, reason, attachmentId]
     );
+    await client.query('COMMIT');
     await logAudit({ actorId: req.user.id, actorUsername: req.user.username, action: 'cashout.attachment_void', entityType: 'cashout_attachment', entityId: attachmentId, before: existing.rows[0], after: updated.rows[0] });
+    if (override) {
+      await logAudit({ actorId: req.user.id, actorUsername: req.user.username, action: 'cashout.statement_void_override', entityType: 'cashout', entityId: id, before: null,
+        after: { attachment_id: attachmentId, override_reason: override, cashout_number: cashout.cashout_number } });
+    }
     res.json({ data: { success: true } });
   } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
     res.status(500).json({ error: { message: 'Failed to remove attachment.', code: 'INTERNAL' } });
+  } finally {
+    client.release();
   }
 });
 

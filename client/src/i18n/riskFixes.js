@@ -20,6 +20,8 @@ export const RISK_FIXES = {
   },
   'rf.stmt.overrideReason': { en: 'Reason (at least 10 characters)', so: 'Sababta (ugu yaraan 10 xaraf)' },
   'rf.stmt.overrideConfirm': { en: 'Approve with override', so: 'Oggolow adoo ka gudbaya' },
+  'rf.stmt.uploadedBy': { en: 'Uploaded by {name} · {when}', so: 'Waxaa soo geliyay {name} · {when}' },
+  'rf.stmt.uploaderRule': { en: 'The merchant statement must be uploaded by someone other than the cashier or the Head of Cashiers who prepared this cashout.', so: 'Bayaanka ganacsiga waa inuu soo geliyaa qof aan ahayn khasnajiga ama Madaxa Khasnajiyada ee diyaariyay cashout-kan.' },
   'rf.stmt.overrideShort': { en: 'The reason must be at least 10 characters.', so: 'Sababtu waa inay ahaataa ugu yaraan 10 xaraf.' },
 
   // Item 8 — money integrity checker
