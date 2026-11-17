@@ -13,6 +13,25 @@ const { Pool, types } = require('pg');
 // matches what the frontend's plain <input type="date"> already expects.
 types.setTypeParser(1082, (val) => val);
 
+// Timezone robustness (risk fix 9). Every naive TIMESTAMP column in this
+// schema (created_at DEFAULT CURRENT_TIMESTAMP, NOW() writes, ...) is
+// written in the DB SESSION timezone, and a lot of SQL reads them back as
+// UTC ("col AT TIME ZONE 'UTC' AT TIME ZONE <company tz>"). Production
+// already runs UTC sessions; a dev/QA host whose Postgres default is e.g.
+// Africa/Nairobi silently stored local wall time instead, so date maths
+// drifted by the UTC offset (late-evening "today" and per-day reports).
+// Every pool session is therefore forced to UTC (startup option + a
+// connect hook as a second guard), and the Node side is made to agree
+// regardless of the process TZ: JS Date parameters are serialized as UTC
+// and naive TIMESTAMP values (OID 1114) are parsed as UTC instants. On a
+// host whose Node TZ is already UTC (production) both are no-ops.
+const SESSION_TIMEZONE = 'UTC';
+require('pg').defaults.parseInputDatesAsUTC = true;
+types.setTypeParser(1114, (val) => {
+  const d = new Date(val.replace(' ', 'T') + 'Z');
+  return Number.isNaN(d.getTime()) ? val : d;
+});
+
 // Production Readiness (T) — O-6, Implementation Spec §4. V2 previously had
 // NO SSL/TLS support at all, unlike the reference backend (whose own
 // db.js has a conditional SSL block keyed on the host string containing
@@ -53,7 +72,43 @@ const pool = new Pool({
         ca: process.env.DB_SSL_CA || undefined,
       }
     : false,
+  options: `-c timezone=${SESSION_TIMEZONE}`,
 });
+
+// Second guard, checked once at boot (index.js): a pooler that drops startup
+// options (e.g. pgbouncer in transaction mode) would leave sessions in the
+// server default — logged loudly. (A per-connection `SET TIME ZONE` hook was
+// dropped: issuing a query from pg's 'connect' event races the caller's
+// first query, which pg deprecates.)
+async function verifySessionTimezone() {
+  const tz = (await pool.query('SHOW timezone')).rows[0].TimeZone;
+  if (tz !== SESSION_TIMEZONE) console.error(`FATAL: DB sessions run in "${tz}", expected ${SESSION_TIMEZONE} — the startup option was not applied (connection pooler?).`);
+  return tz;
+}
+
+// Boot-time notice (read-only): if the server's own default timezone is not
+// UTC, timestamps written by a version before risk fix 9 were stored in that
+// timezone. Logged once so an operator can tell; nothing is rewritten.
+async function checkServerDefaultTimezone() {
+  const { Client } = require('pg');
+  const c = new Client({
+    host: process.env.DB_HOST, port: Number(process.env.DB_PORT || 5432), database: process.env.DB_NAME,
+    user: process.env.DB_USER, password: process.env.DB_PASSWORD,
+    ssl: useSsl ? { rejectUnauthorized: process.env.DB_SSL_REJECT_UNAUTHORIZED !== 'false', ca: process.env.DB_SSL_CA || undefined } : false,
+  });
+  try {
+    await c.connect();
+    const tz = (await c.query('SHOW timezone')).rows[0].TimeZone;
+    if (!['UTC', 'Etc/UTC', 'GMT', 'Etc/GMT', 'Zulu', 'UCT', 'Universal'].includes(tz)) {
+      console.warn(`[db] NOTE: the database server default timezone is "${tz}". All V2 sessions now run in UTC; naive timestamps written by older builds on this database were stored as ${tz} wall time.`);
+    }
+    return tz;
+  } catch (e) {
+    return null;
+  } finally {
+    await c.end().catch(() => {});
+  }
+}
 
 // Fail loudly on a real connection error (bad certificate, unreachable
 // host, handshake failure) rather than letting it surface only as a
@@ -2136,6 +2191,59 @@ async function runMigrations() {
 
   await runCashoutV2Migrations();
   await runDebtsV2Migrations();
+  await runPortalActivationMigrations();
+  await runMoneyIntegrityMigrations();
+}
+
+// Risk fix 8 — money integrity checker: one state row with the latest run
+// and the hash of the violation set the admins were last told about (the
+// daily monitor notifies only when that set changes). Additive, idempotent.
+async function runMoneyIntegrityMigrations() {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS money_integrity_state (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      last_run_at TIMESTAMP,
+      last_hash VARCHAR(64),
+      last_count INTEGER,
+      last_result JSONB,
+      notified_hash VARCHAR(64),
+      notified_at TIMESTAMP
+    );
+  `);
+}
+
+// ============================================================
+// Risk fix 10 — call-back activation code for portal signup accounts.
+// Additive and idempotent: four nullable / defaulted columns, and the
+// status CHECK gains 'pending_activation'. Existing accounts keep their
+// status and get NULL in the new columns (they are unaffected).
+// ============================================================
+async function runPortalActivationMigrations() {
+  await pool.query(`ALTER TABLE customer_portal_accounts ADD COLUMN IF NOT EXISTS activation_code_hash VARCHAR(255);`);
+  await pool.query(`ALTER TABLE customer_portal_accounts ADD COLUMN IF NOT EXISTS activation_expires_at TIMESTAMP;`);
+  await pool.query(`ALTER TABLE customer_portal_accounts ADD COLUMN IF NOT EXISTS activated_at TIMESTAMP;`);
+  await pool.query(`ALTER TABLE customer_portal_accounts ADD COLUMN IF NOT EXISTS activation_attempts INTEGER NOT NULL DEFAULT 0;`);
+  const cur = (await pool.query(
+    `SELECT pg_get_constraintdef(oid) AS def FROM pg_constraint WHERE conrelid = 'customer_portal_accounts'::regclass AND conname = 'customer_portal_accounts_status_check'`)).rows[0];
+  if (!cur || !cur.def.includes('pending_activation')) {
+    const c = await pool.connect();
+    try {
+      await c.query('BEGIN');
+      await c.query('LOCK TABLE customer_portal_accounts IN SHARE ROW EXCLUSIVE MODE');
+      const again = (await c.query(
+        `SELECT pg_get_constraintdef(oid) AS def FROM pg_constraint WHERE conrelid = 'customer_portal_accounts'::regclass AND conname = 'customer_portal_accounts_status_check'`)).rows[0];
+      if (!again || !again.def.includes('pending_activation')) {
+        await c.query('ALTER TABLE customer_portal_accounts DROP CONSTRAINT IF EXISTS customer_portal_accounts_status_check');
+        await c.query(`ALTER TABLE customer_portal_accounts ADD CONSTRAINT customer_portal_accounts_status_check CHECK (status IN ('active', 'disabled', 'pending_activation'))`);
+      }
+      await c.query('COMMIT');
+    } catch (e) {
+      await c.query('ROLLBACK').catch(() => {});
+      throw e;
+    } finally {
+      c.release();
+    }
+  }
 }
 
 // ============================================================
@@ -2757,4 +2865,4 @@ async function logAudit({ actorId, actorUsername, action, entityType, entityId, 
   );
 }
 
-module.exports = { pool, runMigrations, runCashoutV2Migrations, runDebtsV2Migrations, logAudit, logPortalAudit, ensureAuthEventsCheck, AUTH_EVENT_TYPES };
+module.exports = { pool, runMigrations, runCashoutV2Migrations, runDebtsV2Migrations, logAudit, logPortalAudit, ensureAuthEventsCheck, AUTH_EVENT_TYPES, SESSION_TIMEZONE, checkServerDefaultTimezone, verifySessionTimezone };

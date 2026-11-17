@@ -1,6 +1,8 @@
 const { pool } = require('../db');
 const { getCurrentExchangeRate } = require('./financialCalculations');
 const { haversineMeters } = require('./geo');
+const ct = require('./companyTime');
+const { RECEIVED_SQL, DEBT_MARKED_SQL } = require('./moneyReceived');
 
 // Module 8 — Reports. The ONE shared aggregation/calculation module for
 // every reporting figure in V2 — Reports today, a future Dashboard later
@@ -11,23 +13,34 @@ const { haversineMeters } = require('./geo');
 
 // ---------- Reporting periods (OD-5) ----------
 
-function startOfDay(d) { const x = new Date(d); x.setHours(0, 0, 0, 0); return x; }
-function addDays(d, n) { const x = new Date(d); x.setDate(x.getDate() + n); return x; }
-function startOfWeek(d) { const x = startOfDay(d); const day = x.getDay(); x.setDate(x.getDate() - day); return x; }
-function startOfMonth(d) { return new Date(d.getFullYear(), d.getMonth(), 1); }
-function startOfQuarter(d) { const q = Math.floor(d.getMonth() / 3); return new Date(d.getFullYear(), q * 3, 1); }
-
 // UI label is always "Quarterly", never "3 months" (exact instruction).
 const PERIOD_PRESETS = ['today', 'this_week', 'this_month', 'quarterly', 'custom'];
 
-function resolvePeriod(period, customStart, customEnd) {
-  const now = new Date();
+// Preset periods are COMPANY-timezone calendar days (risk fix 9): "today" is
+// the company's today whatever timezone the Node process runs in. Bounds
+// are absolute instants (JS Dates) of company-local midnights; db.js
+// serializes them as UTC to match the UTC session's naive timestamps.
+// `now` is injectable for tests.
+function resolvePeriod(period, customStart, customEnd, tz = 'Africa/Mogadishu', now = new Date()) {
+  const today = ct.localDate(now, tz);
+  const mid = (d) => ct.zonedMidnight(d, tz);
+  const end = mid(ct.addDays(today, 1));
+  const [y, m] = today.split('-').map(Number);
   switch (period) {
-    case 'today': return { start: startOfDay(now), end: startOfDay(addDays(now, 1)) };
-    case 'this_week': return { start: startOfWeek(now), end: startOfDay(addDays(now, 1)) };
-    case 'this_month': return { start: startOfMonth(now), end: startOfDay(addDays(now, 1)) };
-    case 'quarterly': return { start: startOfQuarter(now), end: startOfDay(addDays(now, 1)) };
+    case 'today': return { start: mid(today), end };
+    case 'this_week': return { start: mid(ct.addDays(today, -ct.weekday(today))), end };
+    case 'this_month': return { start: mid(`${y}-${String(m).padStart(2, '0')}-01`), end };
+    case 'quarterly': return { start: mid(`${y}-${String(Math.floor((m - 1) / 3) * 3 + 1).padStart(2, '0')}-01`), end };
     case 'custom': {
+      // Calendar dates (the Reports date pickers) are company-timezone days,
+      // both ends INCLUSIVE — the same bounds as the presets, so a custom
+      // range equal to "this month" gives the same figures.
+      const DAY = /^\d{4}-\d{2}-\d{2}$/;
+      if (DAY.test(String(customStart)) && DAY.test(String(customEnd))) {
+        const okDay = (d) => { const x = new Date(d + 'T00:00:00Z'); return !isNaN(x) && x.toISOString().slice(0, 10) === d; };
+        if (!okDay(customStart) || !okDay(customEnd) || customStart > customEnd) return null;
+        return { start: mid(customStart), end: mid(ct.addDays(customEnd, 1)) };
+      }
       const start = new Date(customStart);
       const end = new Date(customEnd);
       if (isNaN(start) || isNaN(end) || start >= end) return null;
@@ -68,11 +81,14 @@ async function getRevenueForPeriod({ zoneId = null, cashierId = null, periodStar
   // — including one a later debt collection converted (reversed with
   // converted_by_payment_id) and excluding the leftover row a conversion
   // re-records — so a conversion never changes any period's figures.
+  // Risk fix 6: "collected" and "debt-marked" are the shared definitions
+  // (lib/moneyReceived.js), identical to the Transactions summary.
   const revenueRes = await client.query(
-    `SELECT COALESCE(SUM(p.amount_usd) FILTER (WHERE p.status = 'recorded' AND p.method <> 'debt'), 0) AS collected,
-            (COUNT(*) FILTER (WHERE p.status = 'recorded' AND p.method <> 'debt'))::int AS payment_count,
-            COALESCE(SUM(p.amount_usd) FILTER (WHERE p.method = 'debt' AND p.leftover_of_payment_id IS NULL
-                     AND (p.status = 'recorded' OR p.converted_by_payment_id IS NOT NULL)), 0) AS debt_marked
+    `SELECT COALESCE(SUM(p.amount_usd) FILTER (WHERE ${RECEIVED_SQL('p')}), 0) AS collected,
+            (COUNT(*) FILTER (WHERE ${RECEIVED_SQL('p')}))::int AS payment_count,
+            COALESCE(SUM(p.amount) FILTER (WHERE ${RECEIVED_SQL('p')} AND p.currency <> 'SLSH'), 0) AS collected_usd_native,
+            COALESCE(SUM(p.amount) FILTER (WHERE ${RECEIVED_SQL('p')} AND p.currency = 'SLSH'), 0) AS collected_slsh_native,
+            COALESCE(SUM(p.amount_usd) FILTER (WHERE ${DEBT_MARKED_SQL('p')}), 0) AS debt_marked
      FROM payments p LEFT JOIN invoices i ON p.invoice_id = i.id LEFT JOIN debts pd ON pd.id = p.debt_id
      JOIN customers c ON c.id = COALESCE(i.customer_id, pd.customer_id)
      WHERE p.created_at >= $1 AND p.created_at < $2${zoneClause}${cashierClause}`,
@@ -108,6 +124,7 @@ async function getRevenueForPeriod({ zoneId = null, cashierId = null, periodStar
   );
   return {
     collected: parseFloat(revenueRes.rows[0].collected),
+    collectedByCurrency: { USD: parseFloat(revenueRes.rows[0].collected_usd_native), SLSH: parseFloat(revenueRes.rows[0].collected_slsh_native) },
     paymentCount: revenueRes.rows[0].payment_count,
     debtMarked: parseFloat(revenueRes.rows[0].debt_marked),
     outstanding: parseFloat(outstandingRes.rows[0].outstanding),
@@ -462,7 +479,8 @@ async function getPaymentsSummary({ zoneId = null, cashierId = null, periodStart
   if (cashierId) { params.push(cashierId); clauses.push(`p.cashier_id = $${params.length}`); }
   params.push(limit, offset);
   const res = await client.query(
-    `SELECT p.id, p.amount, p.currency, p.amount_usd, p.method, p.status, p.created_at, COALESCE(i.invoice_number, 'Debt #' || p.debt_id) AS invoice_number, p.debt_id, c.name AS customer_name
+    `SELECT p.id, p.amount, p.currency, p.amount_usd, p.method, p.status, p.created_at, COALESCE(i.invoice_number, 'Debt #' || p.debt_id) AS invoice_number, p.debt_id, c.name AS customer_name,
+            ${RECEIVED_SQL('p')} AS counts_as_received, ${DEBT_MARKED_SQL('p')} AS debt_marked
      FROM payments p LEFT JOIN invoices i ON p.invoice_id = i.id LEFT JOIN debts pd ON pd.id = p.debt_id
      JOIN customers c ON c.id = COALESCE(i.customer_id, pd.customer_id)
      WHERE ${clauses.join(' AND ')} ORDER BY p.created_at DESC LIMIT $${params.length - 1} OFFSET $${params.length}`,

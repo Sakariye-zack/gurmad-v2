@@ -6,6 +6,7 @@ const {
   MAX_FILE_SIZE, MAX_ROWS, parseCsv, validateHeaders, toCsv, sha256, issueValidationToken, verifyValidationToken,
 } = require('../lib/csvImportExport');
 const { IMPORT_ENTITIES, EXPORT_ENTITIES, resolveUserZoneId } = require('../lib/masterDataEntities');
+const { NO_ZONE } = require('../lib/zoneScope');
 const { sniffFileType } = require('../lib/fileSniff');
 const { rejectIfInfected } = require('../lib/virusScan');
 
@@ -189,7 +190,7 @@ router.post('/:entity/import/validate', authenticateToken, async (req, res, next
   if (entityDef.zoneScoped) {
     if (['gudoomiye', 'zone_accountant'].includes(role)) {
       zoneId = await resolveUserZoneId(req.user);
-      if (zoneId === null) return res.status(403).json({ error: { message: 'Your account has no resolvable zone.', code: 'FORBIDDEN' } });
+      if (zoneId === null || zoneId === NO_ZONE) return res.status(403).json({ error: { message: 'Your account has no resolvable zone.', code: 'FORBIDDEN' } });
     } else {
       companyWide = req.body.company_wide === 'true' || req.body.company_wide === true;
       if (!companyWide) {

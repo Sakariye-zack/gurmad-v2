@@ -1,5 +1,6 @@
 const express = require('express');
 const { pool, logAudit } = require('../db');
+const { resolveScopedZoneId } = require('../lib/zoneScope');
 const { authenticateToken, requireRole } = require('../middleware/auth');
 const { generateBatchCode, validateResourceAssignment, computeBatchCapacity, assertCapacityForAddition, assertCapacityForTruckAssignment, applyBatchCustomerStatusChange } = require('../lib/collectionValidation');
 // Staff Notifications — Implementation Spec §21. Exactly 3 additive call
@@ -33,11 +34,11 @@ function parseStrictId(raw) {
   return parseInt(raw, 10);
 }
 
+// Shared fail-closed zone scope (lib/zoneScope.js): null = company-wide,
+// a zone id, or NO_ZONE (-1) for a scoped role with no resolvable zone —
+// which matches no row and fails every zone check.
 async function resolveUserZoneId(user) {
-  if (!ZONE_SCOPED_ROLES.includes((user.role || '').toLowerCase())) return null;
-  if (!user.zone) return null;
-  const r = await pool.query('SELECT id FROM zones WHERE name = $1', [user.zone]);
-  return r.rows[0]?.id ?? null;
+  return resolveScopedZoneId(user, { scopedRoles: ZONE_SCOPED_ROLES });
 }
 
 // OD-2, approved identity chain: User/Auth -> Employee -> Collector/Driver.
@@ -878,10 +879,12 @@ router.post('/:id/customers/:customerId/reschedule', authenticateToken, requireR
 
       if (create_new_target) {
         const { batchNumber, batchCode } = await generateBatchCode(client, sourceBatch.zone_id, sourceBatch.cycle_id);
+        // Company-local today (risk fix 9), not the DB session's CURRENT_DATE.
+        const today = require('../lib/companyTime').localDate(new Date(), await require('../lib/autoBilling').getTimezone());
         const newBatch = await client.query(
           `INSERT INTO batches (batch_code, zone_id, cycle_id, batch_number, customer_type, commercial_shift, start_date, status, created_by, notes)
-           VALUES ($1,$2,$3,$4,$5,$6,CURRENT_DATE,'draft',$7,$8) RETURNING *`,
-          [batchCode, sourceBatch.zone_id, sourceBatch.cycle_id, batchNumber, sourceBatch.customer_type, sourceBatch.commercial_shift, req.user.id, `Created via reschedule from batch ${sourceBatch.batch_code}`]
+           VALUES ($1,$2,$3,$4,$5,$6,$9::date,'draft',$7,$8) RETURNING *`,
+          [batchCode, sourceBatch.zone_id, sourceBatch.cycle_id, batchNumber, sourceBatch.customer_type, sourceBatch.commercial_shift, req.user.id, `Created via reschedule from batch ${sourceBatch.batch_code}`, today]
         );
         targetBatchId = newBatch.rows[0].id;
       } else {

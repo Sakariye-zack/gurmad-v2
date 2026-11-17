@@ -222,7 +222,8 @@ test('invoice detail: company block, cashier names on payments, creator name', a
   assert.ok('address' in r.data.company && 'phone' in r.data.company && 'email' in r.data.company);
   assert.equal(r.data.created_by_name, 't_admin');
   assert.ok(r.data.payments.every((p) => p.cashier_name === 't_cashier'));
-  assert.equal((await api('GET', `/invoices/${invA1.id}`, { token: w.tokens.cashierB })).status, 403);
+  // Review round P2-3 (intended change): out of scope answers 404.
+  assert.equal((await api('GET', `/invoices/${invA1.id}`, { token: w.tokens.cashierB })).status, 404);
 });
 
 // ---------------------------------------------------------------------
@@ -230,7 +231,7 @@ test('invoice detail: company block, cashier names on payments, creator name', a
 // prechecks, validation, reference rules, set-based balances, fail-closed.
 // ---------------------------------------------------------------------
 const bcrypt = require('bcrypt');
-const { insertUser, tokenFor, PASSWORD } = require('./helpers');
+const { insertUser, tokenFor, freeMagicPhone, PASSWORD } = require('./helpers');
 let seq = 0;
 const uniq4 = () => `${Date.now().toString().slice(-3)}${String(++seq).padStart(3, '0')}`.slice(-4);
 const magic = (kind) => `0699${kind}${uniq4()}`;
@@ -246,7 +247,7 @@ async function ensureRate(w) {
 }
 async function portalCustomer(w) {
   const n = uniq4();
-  const r = await api('POST', '/customers', { token: w.tokens.admin, body: { customer_type: 'residential', name: `FinPortal ${n}${Date.now()}`, phone: magic('01'), zone_id: w.zoneA.id, door_number: `8${n}${seq}`, fee: 5 } });
+  const r = await api('POST', '/customers', { token: w.tokens.admin, body: { customer_type: 'residential', name: `FinPortal ${n}${Date.now()}`, phone: await freeMagicPhone('01'), zone_id: w.zoneA.id, door_number: `8${n}${seq}`, fee: 5 } });
   assert.equal(r.status, 201, JSON.stringify(r.body));
   const hash = await bcrypt.hash(PASSWORD, 4);
   await db.query(`INSERT INTO customer_portal_accounts (customer_id, password_hash, status) VALUES ($1,$2,'active')`, [r.data.id, hash]);

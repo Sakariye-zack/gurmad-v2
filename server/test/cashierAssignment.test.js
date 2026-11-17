@@ -151,7 +151,11 @@ test('merchant statement attachments: kind = statement; detail shows statement_r
   assert.equal(co.status, 201, JSON.stringify(co.body));
   let d = await api('GET', `/cashouts/${co.data.id}`, { token: w.tokens.head });
   assert.deepEqual([d.data.statement_required, d.data.statement_count], [true, 0], '"No statement attached"');
-  const up = await upload(`/cashouts/${co.data.id}/attachments`, w.tokens.head, { document_type: 'merchant_statement' }, PNG, 'statement.png', 'image/png');
+  // Review round P2-9 (intended change): the Head of Cashiers who prepared the
+  // cashout may not upload its merchant statement; an admin / approver does.
+  const own = await upload(`/cashouts/${co.data.id}/attachments`, w.tokens.head, { document_type: 'merchant_statement' }, PNG, 'statement.png', 'image/png');
+  assert.equal(own.status, 403);
+  const up = await upload(`/cashouts/${co.data.id}/attachments`, w.tokens.admin, { document_type: 'merchant_statement' }, PNG, 'statement.png', 'image/png');
   assert.equal(up.status, 201, JSON.stringify(up.body));
   assert.equal(up.body.data.kind, 'statement');
   const signed = await upload(`/cashouts/${co.data.id}/attachments`, w.tokens.head, { document_type: 'signed_cashout_form' }, PNG, 'signed.png', 'image/png');

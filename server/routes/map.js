@@ -1,5 +1,6 @@
 const express = require('express');
 const { pool } = require('../db');
+const { resolveZoneScope } = require('../lib/zoneScope');
 const { authenticateToken, requireRole } = require('../middleware/auth');
 const { getTimezone, localParts } = require('../lib/autoBilling');
 const { getLiveTrucks, collectorInZoneSql } = require('../lib/liveTrucks');
@@ -29,10 +30,11 @@ function parseStrictId(raw) {
 // precedent already used across Offline/Sync, Staff Notifications, and
 // Operational Calendar for reusing a one-line query without
 // modifying/exporting from a CLOSED route file it also appears in.
+// Shared zone scope (lib/zoneScope.js). Only called for this file's
+// ZONE_SCOPED_ROLES; null = no resolvable zone -> the caller shows nothing.
 async function resolveUserZoneId(user) {
-  if (!user.zone) return null;
-  const r = await pool.query('SELECT id FROM zones WHERE name = $1', [user.zone]);
-  return r.rows[0]?.id ?? null;
+  const s = await resolveZoneScope(user, { scopedRoles: ZONE_SCOPED_ROLES });
+  return s.mode === 'zone' ? s.zoneId : null;
 }
 
 // Resolve + validate the shared filter set (zone / group / group_zone / route)

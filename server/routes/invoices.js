@@ -1,5 +1,6 @@
 const express = require('express');
 const { pool, logAudit } = require('../db');
+const { resolveScopedZoneId } = require('../lib/zoneScope');
 const { authenticateToken, requireRole } = require('../middleware/auth');
 const { getInvoiceBalance, getInvoiceBalancesBulk } = require('../lib/financialCalculations');
 const { zaadStateFor } = require('../lib/zaadAttempts');
@@ -41,11 +42,11 @@ const CUSTOMER_PATH_JOINS = `LEFT JOIN zones cz ON cz.id = customers.zone_id
        LEFT JOIN group_zones cgz ON cgz.id = cr.group_zone_id`;
 const CUSTOMER_PATH_SQL = `NULLIF(concat_ws(' › ', NULLIF(COALESCE(cg.name, cg.code), ''), NULLIF(cz.name, ''), NULLIF(COALESCE(cgz.name, cgz.code), ''), NULLIF(COALESCE(cr.name, cr.code), '')), '')`;
 
+// Shared fail-closed zone scope (lib/zoneScope.js): null = company-wide,
+// a zone id, or NO_ZONE (-1) for a scoped role with no resolvable zone —
+// which matches no row and fails every zone check.
 async function resolveUserZoneId(user) {
-  if (!ZONE_SCOPED_ROLES.includes((user.role || '').toLowerCase())) return null;
-  if (!user.zone) return null;
-  const r = await pool.query('SELECT id FROM zones WHERE name = $1', [user.zone]);
-  return r.rows[0]?.id ?? null;
+  return resolveScopedZoneId(user, { scopedRoles: ZONE_SCOPED_ROLES });
 }
 
 // ---- Auto-billing admin endpoints (registered before '/:id') ----
@@ -217,7 +218,7 @@ router.get('/:id', authenticateToken, requireRole(...VIEW_ROLES), async (req, re
 
     const myZoneId = await resolveUserZoneId(req.user);
     if (myZoneId !== null && invoice.zone_id !== myZoneId) {
-      return res.status(403).json({ error: { message: 'You do not have access to this invoice.', code: 'FORBIDDEN' } });
+      return res.status(404).json({ error: { message: 'Invoice not found.', code: 'NOT_FOUND' } });
     }
 
     const balance = await getInvoiceBalance(id);
@@ -272,7 +273,7 @@ router.get('/:id/document.docx', authenticateToken, requireRole(...VIEW_ROLES), 
     const invoice = invRes.rows[0];
     const myZoneId = await resolveUserZoneId(req.user);
     if (myZoneId !== null && invoice.zone_id !== myZoneId) {
-      return res.status(403).json({ error: { message: 'You do not have access to this invoice.', code: 'FORBIDDEN' } });
+      return res.status(404).json({ error: { message: 'Invoice not found.', code: 'NOT_FOUND' } });
     }
     const balance = await getInvoiceBalance(id);
     const payments = await pool.query(
@@ -436,7 +437,7 @@ router.post('/bulk-generate', authenticateToken, requireRole(...CREATE_ROLES), a
     const myZoneId = await resolveUserZoneId(req.user);
     if (myZoneId !== null && batch.zone_id !== myZoneId) {
       await client.query('ROLLBACK');
-      return res.status(403).json({ error: { message: 'You do not have access to this batch.', code: 'FORBIDDEN' } });
+      return res.status(404).json({ error: { message: 'Batch not found.', code: 'NOT_FOUND' } });
     }
 
     // Every serviced customer in this batch not already invoiced for it —

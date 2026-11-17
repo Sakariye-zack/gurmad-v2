@@ -1,5 +1,6 @@
 const express = require('express');
 const { pool, logAudit } = require('../db');
+const { resolveScopedZoneId, NO_ZONE } = require('../lib/zoneScope');
 const { authenticateToken, requireRole } = require('../middleware/auth');
 const uploads = require('../lib/fleetUploads');
 const { getTimezone, localParts } = require('../lib/autoBilling');
@@ -21,16 +22,15 @@ function parseStrictId(raw) {
   return parseInt(raw, 10);
 }
 
+// Shared fail-closed zone scope (lib/zoneScope.js): null = company-wide,
+// a zone id, or NO_ZONE (-1) for a scoped role with no resolvable zone —
+// which matches no row and fails every zone check.
 async function resolveUserZoneId(user) {
-  if (!ZONE_SCOPED_ROLES.includes((user.role || '').toLowerCase())) return null;
-  if (!user.zone) return null;
-  const r = await pool.query('SELECT id FROM zones WHERE name = $1', [user.zone]);
-  return r.rows[0]?.id ?? null;
+  return resolveScopedZoneId(user, { scopedRoles: ZONE_SCOPED_ROLES });
 }
 
 async function assertZoneWritable(user, zoneId) {
   if (!ZONE_SCOPED_ROLES.includes((user.role || '').toLowerCase())) return true;
-  if (zoneId === null || zoneId === undefined) return true; // company-wide truck, no zone to check
   const myZoneId = await resolveUserZoneId(user);
   return myZoneId !== null && myZoneId === zoneId;
 }
@@ -124,15 +124,13 @@ router.get('/', authenticateToken, requireRole(...VIEW_ROLES), async (req, res) 
     const myZoneId = await resolveUserZoneId(req.user);
     const where = [];
     const params = [];
-    if (myZoneId !== null) {
+    if (myZoneId === NO_ZONE) where.push('FALSE');
+    else if (myZoneId !== null) {
       params.push(myZoneId);
-      // A zone-scoped viewer sees their own zone's trucks PLUS any
-      // company-wide (null-zone) truck — a strict `zone_id = $1` would
-      // silently hide company-wide trucks from every zone-scoped role,
-      // inconsistent with how a single truck's own detail route already
-      // treats a null zone_id as visible (found during this module's own
-      // QA, fixed before it shipped rather than after).
-      where.push(`(trucks.zone_id = $${params.length} OR trucks.zone_id IS NULL)`);
+      // Owner rule (risk fix round): a zone-scoped viewer sees ONLY their
+      // own district's trucks — company-wide (zone NULL) trucks are
+      // admin / company-wide roles only, in the list, detail and writes alike.
+      where.push(`trucks.zone_id = $${params.length}`);
     }
     const status = req.query.status;
     if (status === 'retired') where.push(`trucks.status = 'retired'`);
@@ -208,8 +206,8 @@ router.get('/:id', authenticateToken, requireRole(...VIEW_ROLES), async (req, re
     if (result.rows.length === 0) return res.status(404).json({ error: { message: 'Truck not found.', code: 'NOT_FOUND' } });
 
     const myZoneId = await resolveUserZoneId(req.user);
-    if (myZoneId !== null && result.rows[0].zone_id !== null && result.rows[0].zone_id !== myZoneId) {
-      return res.status(403).json({ error: { message: 'You do not have access to this truck.', code: 'FORBIDDEN' } });
+    if (myZoneId === NO_ZONE || (myZoneId !== null && result.rows[0].zone_id !== myZoneId)) {
+      return res.status(404).json({ error: { message: 'Truck not found.', code: 'NOT_FOUND' } });
     }
     res.json({ data: result.rows[0] });
   } catch (err) {
@@ -280,7 +278,7 @@ router.put('/:id', authenticateToken, requireRole(...WRITE_ROLES), async (req, r
     const current = existing.rows[0];
 
     if (!(await assertZoneWritable(req.user, current.zone_id))) {
-      return res.status(403).json({ error: { message: 'You do not have access to this truck.', code: 'FORBIDDEN' } });
+      return res.status(404).json({ error: { message: 'Truck not found.', code: 'NOT_FOUND' } });
     }
     if (data.zone_id !== undefined && !(await assertZoneWritable(req.user, data.zone_id))) {
       return res.status(403).json({ error: { message: 'You cannot transfer a truck into a zone you do not manage.', code: 'FORBIDDEN' } });
@@ -316,7 +314,7 @@ router.put('/:id', authenticateToken, requireRole(...WRITE_ROLES), async (req, r
       // Authorize against the locked (current) row, not the earlier read.
       if (!(await assertZoneWritable(req.user, locked.zone_id))) {
         await client.query('ROLLBACK');
-        return res.status(403).json({ error: { message: 'You do not have access to this truck.', code: 'FORBIDDEN' } });
+        return res.status(404).json({ error: { message: 'Truck not found.', code: 'NOT_FOUND' } });
       }
       const result = await client.query(
         `UPDATE trucks SET ${setSql}, updated_at = CURRENT_TIMESTAMP WHERE id = $${values.length} RETURNING *`,
@@ -372,7 +370,7 @@ router.put('/:id/status', authenticateToken, requireRole(...WRITE_ROLES), async 
     const current = existing.rows[0];
 
     if (!(await assertZoneWritable(req.user, current.zone_id))) {
-      return res.status(403).json({ error: { message: 'You do not have access to this truck.', code: 'FORBIDDEN' } });
+      return res.status(404).json({ error: { message: 'Truck not found.', code: 'NOT_FOUND' } });
     }
     if (current.status === 'retired' && status !== 'retired') {
       return res.status(409).json({ error: { message: 'This truck is Retired, a permanent status. Returning a retired truck to service requires a separate, future business decision — it cannot be done from here.', code: 'RETIRED_TERMINAL' } });
@@ -408,8 +406,8 @@ async function loadViewableTruck(req, res) {
   const r = await pool.query('SELECT * FROM trucks WHERE id = $1', [id]);
   if (!r.rows[0]) { bad(res, 'Truck not found.', 404, 'NOT_FOUND'); return null; }
   const myZoneId = await resolveUserZoneId(req.user);
-  if (myZoneId !== null && r.rows[0].zone_id !== null && r.rows[0].zone_id !== myZoneId) {
-    bad(res, 'You do not have access to this truck.', 403, 'FORBIDDEN'); return null;
+  if (myZoneId === NO_ZONE || (myZoneId !== null && r.rows[0].zone_id !== myZoneId)) {
+    bad(res, 'Truck not found.', 404, 'NOT_FOUND'); return null;
   }
   return r.rows[0];
 }
@@ -430,7 +428,7 @@ router.put('/:id/renew', authenticateToken, requireRole(...WRITE_ROLES), async (
     const existing = await pool.query('SELECT * FROM trucks WHERE id = $1', [id]);
     if (!existing.rows[0]) return bad(res, 'Truck not found.', 404, 'NOT_FOUND');
     const current = existing.rows[0];
-    if (!(await assertZoneWritable(req.user, current.zone_id))) return bad(res, 'You do not have access to this truck.', 403, 'FORBIDDEN');
+    if (!(await assertZoneWritable(req.user, current.zone_id))) return bad(res, 'Truck not found.', 404, 'NOT_FOUND');
     if (current.status === 'retired') return bad(res, 'This truck is Retired — its documents cannot be renewed.', 409, 'RETIRED_TERMINAL');
     const r = await pool.query(`UPDATE trucks SET ${col} = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2 RETURNING *`, [newExpiry, id]);
     await logAudit({ actorId: req.user.id, actorUsername: req.user.username, action: 'truck.document_renew', entityType: 'truck', entityId: id,
@@ -448,7 +446,7 @@ async function preloadWritableTruck(req, res, next) {
   try {
     const existing = await pool.query('SELECT id, zone_id FROM trucks WHERE id = $1', [id]);
     if (!existing.rows[0]) return bad(res, 'Truck not found.', 404, 'NOT_FOUND');
-    if (!(await assertZoneWritable(req.user, existing.rows[0].zone_id))) return bad(res, 'You do not have access to this truck.', 403, 'FORBIDDEN');
+    if (!(await assertZoneWritable(req.user, existing.rows[0].zone_id))) return bad(res, 'Truck not found.', 404, 'NOT_FOUND');
     req.truckId = id;
     next();
   } catch (err) {

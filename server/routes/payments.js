@@ -1,5 +1,6 @@
 const express = require('express');
 const { pool, logAudit } = require('../db');
+const { resolveScopedZoneId, resolveZoneScope } = require('../lib/zoneScope');
 const { authenticateToken, requireRole } = require('../middleware/auth');
 const { recalculateInvoiceStatus, getCurrentExchangeRate, paidInInvoiceCurrency, EPSILON } = require('../lib/financialCalculations');
 // Called as zaadService.requestZaadPayment(...) (module property, not a
@@ -11,6 +12,7 @@ const { toCsv } = require('../lib/csvImportExport');
 const zaadAttempts = require('../lib/zaadAttempts');
 const { PaymentError, amountPrecisionError, sizePayment, fmtMoney } = require('../lib/paymentRules');
 const debtPayments = require('../lib/debtPayments');
+const moneyReceived = require('../lib/moneyReceived');
 
 const router = express.Router();
 
@@ -29,11 +31,11 @@ function parseStrictId(raw) {
   return parseInt(raw, 10);
 }
 
+// Shared fail-closed zone scope (lib/zoneScope.js): null = company-wide,
+// a zone id, or NO_ZONE (-1) for a scoped role with no resolvable zone —
+// which matches no row and fails every zone check.
 async function resolveUserZoneId(user) {
-  if (!ZONE_SCOPED_ROLES.includes((user.role || '').toLowerCase())) return null;
-  if (!user.zone) return null;
-  const r = await pool.query('SELECT id FROM zones WHERE name = $1', [user.zone]);
-  return r.rows[0]?.id ?? null;
+  return resolveScopedZoneId(user, { scopedRoles: ZONE_SCOPED_ROLES });
 }
 
 // Read-only pre-check shared with POST /zaad-request (runs BEFORE any
@@ -353,15 +355,14 @@ const LOCAL_TS = `(p.created_at::timestamptz AT TIME ZONE $1)`;
 // parameter, as a naive timestamp comparable with payments.created_at, so
 // filters hit idx_payments_created_at.
 const localMidnight = (expr) => `((((${expr})::date)::timestamp AT TIME ZONE $1)::timestamp)`;
-const ZONE_SCOPED_TX_ROLES = ['gudoomiye', 'zone_accountant'];
 const TX_CSV_MAX_ROWS = 20000;
 
 async function txScope(user, params, where) {
-  const myZoneId = await resolveUserZoneId(user);
-  // Fail closed (new endpoints only): a zone-scoped role whose zone is
-  // missing or unresolvable sees nothing, never everything.
-  if (myZoneId === null && ZONE_SCOPED_TX_ROLES.includes((user.role || '').toLowerCase())) where.push('FALSE');
-  if (myZoneId !== null) { params.push(myZoneId); where.push(`c.zone_id = $${params.length}`); }
+  // Shared fail-closed scope (lib/zoneScope.js): a zone-scoped role whose
+  // zone is missing or unresolvable sees nothing, never everything.
+  const s = await resolveZoneScope(user, { scopedRoles: ZONE_SCOPED_ROLES });
+  if (s.mode === 'none') where.push('FALSE');
+  if (s.mode === 'zone') { params.push(s.zoneId); where.push(`c.zone_id = $${params.length}`); }
   if ((user.role || '').toLowerCase() === 'cashier') {
     params.push(user.id ?? -1);
     where.push(`p.cashier_id = $${params.length}`);
@@ -465,31 +466,14 @@ router.get('/transactions', authenticateToken, requireRole(...VIEW_ROLES), async
 // debt-marked in its own period (it is not a real reversal), and the
 // leftover debt-marked row a conversion re-records is never counted (its
 // value is already in the original row).
+// Risk fix 6: the grouping and the received / debt-marked / reversed
+// classification come from lib/moneyReceived.js — the ONE definition of
+// money received shared with Reports, Dashboard and Cashout buckets.
 async function aggregate(params, where) {
   const w = whereSql(where);
   const rows = (await pool.query(
-    `SELECT p.status, p.method, p.currency, (p.channel = 'portal_zaad') AS portal,
-            (p.converted_by_payment_id IS NOT NULL) AS conv, (p.leftover_of_payment_id IS NOT NULL) AS lo,
-            COUNT(*)::int AS n, COALESCE(SUM(p.amount), 0) AS amount, COALESCE(SUM(p.amount_usd), 0) AS usd
-     ${TX_FROM} ${w} GROUP BY 1, 2, 3, 4, 5, 6`, params)).rows;
-  const out = {
-    count: 0, total_usd: 0, by_currency: { USD: 0, SLSH: 0 },
-    by_method: { cash: 0, zaad: 0, edahab: 0, slsh: 0 }, by_channel: { staff: 0, portal: 0 },
-    debt_usd: 0, reversed_usd: 0, reversed_count: 0,
-  };
-  for (const r of rows) {
-    const usd = parseFloat(r.usd);
-    if (r.lo) continue;
-    if (r.conv) { out.debt_usd += usd; continue; }
-    if (r.status === 'reversed') { out.reversed_usd += usd; out.reversed_count += r.n; continue; }
-    if (r.method === 'debt') { out.debt_usd += usd; continue; }
-    out.count += r.n;
-    out.total_usd += usd;
-    out.by_currency[r.currency === 'SLSH' ? 'SLSH' : 'USD'] += parseFloat(r.amount);
-    out.by_method[r.method] = (out.by_method[r.method] || 0) + usd;
-    out.by_channel[r.portal ? 'portal' : 'staff'] += usd;
-  }
-  return out;
+    `${moneyReceived.GROUPED_SELECT('p')} ${TX_FROM} ${w} ${moneyReceived.GROUPED_BY}`, params)).rows;
+  return moneyReceived.foldPaymentRows(rows);
 }
 
 router.get('/transactions/summary', authenticateToken, requireRole(...VIEW_ROLES), async (req, res) => {

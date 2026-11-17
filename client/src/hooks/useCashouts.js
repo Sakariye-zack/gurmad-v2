@@ -98,7 +98,11 @@ function invalidateCashout(qc, id) {
 }
 export function useApproveCashout(id) {
   const qc = useQueryClient();
-  return useMutation({ mutationFn: () => apiClient.put(`/v2/cashouts/${id}/approve`, {}), onSuccess: () => invalidateCashout(qc, id) });
+  // overrideReason: admin-only statement-gate override (risk fix 7).
+  return useMutation({
+    mutationFn: (overrideReason) => apiClient.put(`/v2/cashouts/${id}/approve`, typeof overrideReason === 'string' ? { override_reason: overrideReason } : {}),
+    onSuccess: () => invalidateCashout(qc, id),
+  });
 }
 export function useRejectCashout(id) {
   const qc = useQueryClient();
@@ -123,7 +127,7 @@ export function useUploadAttachment(cashoutId) {
 export function useVoidAttachment(cashoutId) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ attachmentId, reason }) => apiClient.del(`/v2/cashouts/${cashoutId}/attachments/${attachmentId}`, { reason }),
+    mutationFn: ({ attachmentId, reason, overrideReason }) => apiClient.del(`/v2/cashouts/${cashoutId}/attachments/${attachmentId}`, overrideReason ? { reason, override_reason: overrideReason } : { reason }),
     onSuccess: () => invalidateCashout(qc, cashoutId),
   });
 }

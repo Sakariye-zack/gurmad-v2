@@ -72,7 +72,7 @@ export default function PortalSignup() {
           <div style={{ textAlign: 'center' }}>
             <CheckCircle2 size={40} color="var(--success, var(--brand))" />
             <h2 style={{ margin: '10px 0 6px' }}>{t('signup.doneTitle')}</h2>
-            <p style={{ fontSize: '14px', color: 'var(--text-muted)' }}>{t('signup.doneBody')}</p>
+            <p style={{ fontSize: '14px', color: 'var(--text-muted)' }}>{t('rf.signup.doneBody')}</p>
             <Link to="/portal/login" style={linkStyle}>{t('portal.backToSignIn')}</Link>
           </div>
         ) : (

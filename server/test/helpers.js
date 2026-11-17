@@ -8,7 +8,12 @@ if (!BASE) throw new Error('Run the suite with `npm test` (TEST_BASE is set by t
 if (!/^gurmad_v2_test\w*$/.test(process.env.DB_NAME || '')) throw new Error('Tests must run against gurmad_v2_test only.');
 
 const PASSWORD = 'TestPass123!';
-const db = new Pool({ host: process.env.DB_HOST, port: process.env.DB_PORT, database: process.env.DB_NAME, user: process.env.DB_USER, password: process.env.DB_PASSWORD });
+// Risk fix 9: the fixture pool runs in the same session timezone (UTC) and
+// with the same Date (de)serialization as the server's pool (requiring
+// ../db applies those pg-wide settings), so rows a test inserts directly
+// compare exactly like rows the server writes, whatever the host timezone.
+const { SESSION_TIMEZONE } = require('../db');
+const db = new Pool({ host: process.env.DB_HOST, port: process.env.DB_PORT, database: process.env.DB_NAME, user: process.env.DB_USER, password: process.env.DB_PASSWORD, options: `-c timezone=${SESSION_TIMEZONE}` });
 
 async function api(method, url, { token, body, headers } = {}) {
   const res = await fetch(BASE + '/api/v2' + url, {
@@ -88,4 +93,17 @@ async function createInvoice(token, customer, total) {
   return r.data;
 }
 
-module.exports = { api, db, insertUser, login, tokenFor, setupWorld, createInvoice, PASSWORD };
+// A stub-gateway magic phone (0699<kind>xxxx, see stubzaad.js) that no
+// customer uses yet. Portal login picks an account BY PHONE, so two test
+// files drawing the same 4 random digits made one log in as the other's
+// customer (seen as a rare flake). Retries until the number is free.
+async function freeMagicPhone(kind = '01') {
+  for (let i = 0; i < 50; i++) {
+    const p = `0699${kind}${String(Math.floor(Math.random() * 10000)).padStart(4, '0')}`;
+    const r = await db.query('SELECT 1 FROM customers WHERE phone = $1 OR alternate_phone = $1 OR whatsapp = $1 LIMIT 1', [p]);
+    if (!r.rows.length) return p;
+  }
+  throw new Error('no free magic phone');
+}
+
+module.exports = { api, db, insertUser, login, tokenFor, setupWorld, createInvoice, freeMagicPhone, PASSWORD };

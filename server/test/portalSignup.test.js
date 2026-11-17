@@ -78,6 +78,15 @@ test('signup: happy path -> staff notified -> approve -> portal login with appli
   const audits = await db.query(`SELECT action FROM v2_audit_log WHERE (action = 'customer_signup.approve' AND entity_id = $1) OR (action = 'customer.create' AND entity_id = $2)`, [row.id, a.data.customer.id]);
   assert.equal(audits.rows.length, 2);
 
+  // Risk fix 10 (intended behaviour change): an approved signup account is
+  // 'pending_activation' — sign-in first needs the call-back activation code
+  // returned once by approve; then it is a normal account.
+  const blocked = await api('POST', '/customer-portal/auth/login', { body: { phone: local, password: SIGNUP_PW } });
+  assert.equal(blocked.status, 403, JSON.stringify(blocked.body));
+  assert.equal(blocked.body.error.code, 'ACTIVATION_REQUIRED');
+  assert.match(a.data.activation_code, /^\d{6}$/);
+  const act = await api('POST', '/customer-portal/auth/activate', { body: { phone: local, password: SIGNUP_PW, code: a.data.activation_code } });
+  assert.equal(act.status, 200, JSON.stringify(act.body));
   const login = await api('POST', '/customer-portal/auth/login', { body: { phone: local, password: SIGNUP_PW } });
   assert.equal(login.status, 200, JSON.stringify(login.body));
   assert.equal(login.data.customer.id, a.data.customer.id);

@@ -7,6 +7,7 @@ import { useZonesList } from '../../hooks/useCustomers.js';
 import { useGroups, useRoutesForGroup } from '../../hooks/useGroups.js';
 import { useGroupZones } from '../../hooks/useGroupZones.js';
 import { useI18n } from '../../i18n/I18nContext.jsx';
+import ActivationCodeBox from './ActivationCodeBox.jsx';
 
 // Customer self-signup requests (portal /portal/signup). Admin sees every
 // district; gudoomiye only their own (enforced server-side).
@@ -99,6 +100,9 @@ function ApproveModal({ r, onClose, onDone }) {
   });
   const [err, setErr] = useState(null);
   const [busy, setBusy] = useState(false);
+  // Risk fix 10: the one-time activation code returned by approve — shown
+  // once, read to the applicant on the call, never stored client-side.
+  const [issued, setIssued] = useState(null);
   const zones = useZonesList().data?.data || [];
   const groups = (useGroups({ status: 'active', limit: 200 }).data?.data || []).filter((g) => String(g.zone_id) === form.zone_id);
   const gzs = (useGroupZones(form.group_id || undefined).data?.data || []).filter((z) => z.status === 'active');
@@ -118,18 +122,28 @@ function ApproveModal({ r, onClose, onDone }) {
     if (!/^\d+$/.test(form.door_number)) { setErr(t('sreq.door')); return; }
     setBusy(true);
     try {
-      await apiClient.post(`${BASE}/${r.id}/approve`, {
+      const res = await apiClient.post(`${BASE}/${r.id}/approve`, {
         zone_id: Number(form.zone_id), group_id: form.group_id ? Number(form.group_id) : null, route_id: form.route_id ? Number(form.route_id) : null,
         door_number: form.door_number, billing_type: form.billing_type || undefined, fee_currency: form.fee_currency,
         fee: form.fee === '' ? null : Number(form.fee), verified_by_call: true,
       });
       qc.invalidateQueries({ queryKey: ['v2', 'customers'] });
-      onDone();
+      if (res?.data?.activation_code) setIssued({ code: res.data.activation_code, expires: res.data.activation_expires_at });
+      else onDone();
     } catch (e) {
       setErr(e.message);
     } finally {
       setBusy(false);
     }
+  }
+
+  if (issued) {
+    return (
+      <Modal open onClose={onDone} title={t('rf.act.approvedTitle')} maxWidth="480px"
+        footer={<Button onClick={onDone}>{t('rf.act.done')}</Button>}>
+        <ActivationCodeBox code={issued.code} name={`${r.full_name} · ${r.phone}`} />
+      </Modal>
+    );
   }
 
   return (

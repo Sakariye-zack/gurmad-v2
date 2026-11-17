@@ -37,12 +37,14 @@ async function getFuelCostSummary({ truckId = null, zoneId = null, periodStart, 
 // table, no stored status. zoneId narrows to the caller's own
 // already-enforced current-zone scope.
 async function getExpiringDocuments({ zoneId = null, withinDays = 30 } = {}, client = pool) {
-  const params = [withinDays];
+  // Company-local today (risk fix 9), not the DB session's CURRENT_DATE.
+  const today = require('./companyTime').localDate(new Date(), await require('./autoBilling').getTimezone());
+  const params = [withinDays, today];
   let zoneClause = '';
   if (zoneId) { params.push(zoneId); zoneClause = `AND t.zone_id = $${params.length}`; }
   const res = await client.query(
     `SELECT t.id AS truck_id, t.plate_number, t.zone_id, z.name AS zone_name, doc.document_type, doc.expiry_date,
-       CASE WHEN doc.expiry_date < CURRENT_DATE THEN 'expired' ELSE 'expiring_soon' END AS status
+       CASE WHEN doc.expiry_date < $2::date THEN 'expired' ELSE 'expiring_soon' END AS status
      FROM trucks t
      LEFT JOIN zones z ON t.zone_id = z.id
      CROSS JOIN LATERAL (VALUES
@@ -50,7 +52,7 @@ async function getExpiringDocuments({ zoneId = null, withinDays = 30 } = {}, cli
        ('registration', t.registration_expiry),
        ('road_tax', t.road_tax_expiry)
      ) AS doc(document_type, expiry_date)
-     WHERE doc.expiry_date IS NOT NULL AND doc.expiry_date <= CURRENT_DATE + ($1 || ' days')::INTERVAL ${zoneClause}
+     WHERE doc.expiry_date IS NOT NULL AND doc.expiry_date <= $2::date + ($1 || ' days')::INTERVAL ${zoneClause}
      ORDER BY doc.expiry_date ASC`,
     params
   );

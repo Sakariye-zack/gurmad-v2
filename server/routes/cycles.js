@@ -1,5 +1,6 @@
 const express = require('express');
 const { pool, logAudit } = require('../db');
+const { resolveScopedZoneId, NO_ZONE } = require('../lib/zoneScope');
 const { authenticateToken, requireRole } = require('../middleware/auth');
 const { getTimezone, localParts } = require('../lib/autoBilling');
 
@@ -29,11 +30,11 @@ function parseStrictId(raw) {
   return parseInt(raw, 10);
 }
 
+// Shared fail-closed zone scope (lib/zoneScope.js): null = company-wide,
+// a zone id, or NO_ZONE (-1) for a scoped role with no resolvable zone —
+// which matches no row and fails every zone check.
 async function resolveUserZoneId(user) {
-  if (!ZONE_SCOPED_ROLES.includes((user.role || '').toLowerCase())) return null;
-  if (!user.zone) return null;
-  const r = await pool.query('SELECT id FROM zones WHERE name = $1', [user.zone]);
-  return r.rows[0]?.id ?? null;
+  return resolveScopedZoneId(user, { scopedRoles: ZONE_SCOPED_ROLES });
 }
 
 // Span rules for NEW cycles only (existing rows are never re-validated).
@@ -147,7 +148,7 @@ async function closeEnded(req, res) {
   try {
     const role = (req.user.role || '').toLowerCase();
     const myZoneId = await resolveUserZoneId(req.user);
-    if (ZONE_SCOPED_ROLES.includes(role) && myZoneId === null) {
+    if (myZoneId === NO_ZONE || (ZONE_SCOPED_ROLES.includes(role) && myZoneId === null)) {
       return res.json({ data: { closed: 0, ids: [], skipped: [], today: null } });
     }
     const today = localParts(new Date(), await getTimezone()).date;

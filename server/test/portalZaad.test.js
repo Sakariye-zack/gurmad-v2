@@ -1,7 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const bcrypt = require('bcrypt');
-const { api, db, setupWorld, createInvoice, PASSWORD } = require('./helpers');
+const { api, db, setupWorld, createInvoice, freeMagicPhone, PASSWORD } = require('./helpers');
 
 // Customer portal ZAAD self-payment (POST /customer-portal/invoices/:id/pay-zaad).
 // The WAAFI call is stubbed in the test server by test/stubzaad.js:
@@ -19,7 +19,7 @@ const num = Number;
 async function mkPortalCustomer(w, { phone, alt, wa } = {}) {
   const n = uniq() + String(seq);
   const r = await api('POST', '/customers', { token: w.tokens.admin, body: {
-    customer_type: 'residential', name: 'PortalZaad ' + n + Date.now(), phone: phone || magic('01'),
+    customer_type: 'residential', name: 'PortalZaad ' + n + Date.now(), phone: phone || await freeMagicPhone('01'),
     zone_id: w.zoneA.id, door_number: '9' + n, fee: 5 } });
   assert.equal(r.status, 201, JSON.stringify(r.body));
   const c = r.data;

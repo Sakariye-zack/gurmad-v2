@@ -16,6 +16,7 @@ const { pool, logAudit, logPortalAudit } = require('../db');
 const { authenticateToken, requireRole } = require('../middleware/auth');
 const { createStaffNotification, logNotificationFailure } = require('../lib/staffNotifications');
 const { createCustomer, resolveUserZoneId } = require('./customers');
+const { issueActivationCode } = require('../lib/portalActivation');
 
 const router = express.Router();
 
@@ -276,10 +277,13 @@ router.post('/signup-requests/:id/approve', authenticateToken, requireRole(...ST
     const created = await createCustomer(req.user, body, client);
     if (!created.customer) { await client.query('ROLLBACK'); return res.status(created.status).json(created.body); }
     const customer = created.customer;
+    // Risk fix 10: the account waits for the call-back activation code —
+    // only the person on the verified phone call can switch it on.
     const acct = await client.query(
-      `INSERT INTO customer_portal_accounts (customer_id, password_hash, status, activated_by) VALUES ($1,$2,'active',$3) RETURNING id`,
+      `INSERT INTO customer_portal_accounts (customer_id, password_hash, status, activated_by) VALUES ($1,$2,'pending_activation',$3) RETURNING id`,
       [customer.id, r.password_hash, req.user.id]
     );
+    const activation = await issueActivationCode(client, acct.rows[0].id);
     await client.query(
       `UPDATE customer_signup_requests SET status = 'approved', reviewed_by = $2, reviewed_at = NOW(), customer_id = $3 WHERE id = $1`,
       [id, req.user.id, customer.id]
@@ -289,11 +293,14 @@ router.post('/signup-requests/:id/approve', authenticateToken, requireRole(...ST
     await logAudit({ actorId: req.user.id, actorUsername: req.user.username, action: 'customer_signup.approve', entityType: 'customer_signup_request', entityId: id,
       before: { status: 'pending', requested_zone_id: r.zone_id },
       after: { status: 'approved', customer_id: customer.id, customer_number: customer.customer_number, portal_account_id: acct.rows[0].id,
-        requested_zone_id: r.zone_id, final_zone_id: customer.zone_id, verified_by_call: true } });
+        requested_zone_id: r.zone_id, final_zone_id: customer.zone_id, verified_by_call: true, portal_status: 'pending_activation' } });
     try {
-      await logPortalAudit({ portalAccountId: acct.rows[0].id, customerId: customer.id, action: 'account_activated', details: { via: 'signup_request', request_id: id } });
+      await logPortalAudit({ portalAccountId: acct.rows[0].id, customerId: customer.id, action: 'account_created_pending_activation', details: { via: 'signup_request', request_id: id, by_staff_id: req.user.id } });
     } catch (e) { /* best-effort */ }
-    return res.json({ data: { request_id: id, customer } });
+    // The plaintext code is returned ONCE, here, to be read to the applicant
+    // on the call — it is never stored or logged anywhere in clear.
+    return res.json({ data: { request_id: id, customer, portal_status: 'pending_activation',
+      activation_code: activation.code, activation_expires_at: activation.expires_at } });
   } catch (e) {
     await client.query('ROLLBACK').catch(() => {});
     return res.status(500).json({ error: { message: 'Failed to approve signup request.', code: 'INTERNAL' } });

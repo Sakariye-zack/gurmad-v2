@@ -21,10 +21,12 @@ async function resolveEmployeeIdForRequestUser(user, client = pool) {
 async function getEffectiveEmployeeStatus(employeeId, client = pool) {
   const stored = await client.query('SELECT status FROM employees WHERE id = $1', [employeeId]);
   if (stored.rows.length === 0) return null;
+  // Company-local today (risk fix 9), not the DB session's CURRENT_DATE.
+  const today = require('./companyTime').localDate(new Date(), await require('./autoBilling').getTimezone());
   const active = await client.query(
     `SELECT 1 FROM leave_requests WHERE employee_id = $1 AND status = 'approved'
-     AND CURRENT_DATE BETWEEN start_date AND end_date LIMIT 1`,
-    [employeeId]
+     AND $2::date BETWEEN start_date AND end_date LIMIT 1`,
+    [employeeId, today]
   );
   return active.rows.length > 0 ? 'on_leave' : stored.rows[0].status;
 }

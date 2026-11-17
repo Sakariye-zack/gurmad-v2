@@ -18,6 +18,7 @@
 // receivable, it is not money received, so it never counts as paid here.
 const { pool, logAudit } = require('../db');
 const { EPSILON } = require('./financialCalculations');
+const { RECEIVED_SQL } = require('./moneyReceived'); // risk fix 6: the one money-received predicate
 const { getTimezone, localParts } = require('./autoBilling');
 
 const DEFAULT_DAYS = 90;
@@ -37,7 +38,7 @@ const INVOICE_OUTSTANDING_SQL = `
                                     CASE WHEN p.currency = 'SLSH' THEN p.amount ELSE p.amount_usd * COALESCE(er.rate, $1::numeric) END)
                       ELSE p.amount_usd END)
       FROM payments p LEFT JOIN exchange_rates er ON er.id = p.exchange_rate_id
-      WHERE p.invoice_id = i.id AND p.status = 'recorded' AND p.method <> 'debt'), 0) AS outstanding
+      WHERE p.invoice_id = i.id AND ${RECEIVED_SQL('p')}), 0) AS outstanding
   FROM invoices i
   WHERE i.status <> 'voided'`;
 

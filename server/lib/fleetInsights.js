@@ -55,9 +55,8 @@ function dayDiff(a, b) {
 function dateStr(v) {
   if (!v) return null;
   if (typeof v === 'string') return v.slice(0, 10);
-  const d = new Date(v);
-  const pad = (n) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  // Company-local date (risk fix round P2-6), never the Node process TZ.
+  return require('./companyTime').localDate(new Date(v), 'Africa/Mogadishu');
 }
 
 const tsOf = (r) => new Date(r.created_at).getTime();

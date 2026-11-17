@@ -16,23 +16,49 @@ import LanguageToggle from '../../components/LanguageToggle.jsx';
 // Terminal"). Zero functional change from the original: identical
 // usePortalAuth().login() call, identical error handling, identical
 // forgot-password link.
+// Risk fix 10: an account created from an approved signup request must be
+// activated with the 6-digit code the office read out on the call-back.
+// Login with phone + password then answers ACTIVATION_REQUIRED (no session)
+// and this page switches to an "Enter the activation code" step.
+function activationMessage(err, t) {
+  if (!err) return null;
+  if (err.code === 'ACTIVATION_LOCKED') return t('rf.act.lockedMsg');
+  if (err.code === 'ACTIVATION_EXPIRED') return t('rf.act.expiredMsg');
+  if (err.code === 'ACTIVATION_CODE_INVALID') return t('rf.act.wrong', undefined, { n: err.details?.attempts_left ?? 0 });
+  return err.message || t('portal.login.failed');
+}
+
 export default function PortalLogin() {
-  const { login, loading } = usePortalAuth();
+  const { login, activate, loading } = usePortalAuth();
   const navigate = useNavigate();
   const { t } = useI18n();
   const [phone, setPhone] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState(null);
   const [focused, setFocused] = useState(null);
+  const [step, setStep] = useState('login'); // login | activate
+  const [code, setCode] = useState('');
 
   async function handleSubmit(e) {
     e.preventDefault();
     setError(null);
     try {
-      await login(phone, password);
+      if (step === 'activate') {
+        await activate(phone, password, code);
+      } else {
+        await login(phone, password);
+      }
       navigate('/portal');
     } catch (err) {
-      setError(err.message || t('portal.login.failed'));
+      if (step === 'login' && err.code === 'ACTIVATION_REQUIRED') {
+        const st = err.details?.activation_status;
+        setStep('activate');
+        setCode('');
+        if (st === 'locked') setError(t('rf.act.lockedMsg'));
+        else if (st === 'expired') setError(t('rf.act.expiredMsg'));
+        return;
+      }
+      setError(step === 'activate' ? activationMessage(err, t) : (err.message || t('portal.login.failed')));
     }
   }
 
@@ -82,6 +108,50 @@ export default function PortalLogin() {
               </div>
             )}
 
+            {step === 'activate' ? (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                <div>
+                  <h2 style={{ margin: '0 0 6px', fontSize: '17px', fontWeight: 700, color: 'var(--text)' }}>{t('rf.act.enterTitle')}</h2>
+                  <p style={{ margin: 0, fontSize: '13px', color: 'var(--text-muted)' }}>{t('rf.act.enterBody')}</p>
+                </div>
+                <div>
+                  <label style={dispatchFieldLabelStyle} htmlFor="portal-activation-code">[ {t('rf.act.codeLabel')} ]</label>
+                  <input
+                    id="portal-activation-code"
+                    value={code}
+                    onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                    onFocus={() => setFocused('code')}
+                    onBlur={() => setFocused(null)}
+                    required
+                    autoFocus
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    pattern="\d{6}"
+                    maxLength={6}
+                    style={{ ...dispatchInputStyle, fontFamily: MONO_FONT, fontSize: '24px', letterSpacing: '0.3em', textAlign: 'center', ...dispatchFocusRing(focused === 'code') }}
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={loading || code.length !== 6}
+                  style={{
+                    marginTop: '6px', width: '100%', padding: '14px 16px', border: 'none', borderRadius: '5px',
+                    background: 'linear-gradient(180deg, var(--brand), var(--brand-dark))', color: '#fff',
+                    fontFamily: DISPLAY_FONT, fontSize: '15px', fontWeight: 700, letterSpacing: '0.06em', textTransform: 'uppercase',
+                    cursor: loading || code.length !== 6 ? 'not-allowed' : 'pointer', opacity: loading || code.length !== 6 ? 0.65 : 1,
+                  }}
+                >
+                  {loading ? t('collector.reauth.signingIn') : t('rf.act.submit')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setStep('login'); setError(null); setCode(''); }}
+                  style={{ background: 'none', border: 'none', fontFamily: MONO_FONT, fontSize: '12px', color: 'var(--brand)', cursor: 'pointer' }}
+                >
+                  {t('rf.act.back')}
+                </button>
+              </div>
+            ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
               <div>
                 <label style={dispatchFieldLabelStyle}>[ {t('portal.login.phone')} ]</label>
@@ -147,6 +217,7 @@ export default function PortalLogin() {
                 {t('portal.login.signupLink')}
               </Link>
             </div>
+            )}
           </form>
 
           <div

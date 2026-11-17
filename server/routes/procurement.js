@@ -1,5 +1,6 @@
 const express = require('express');
 const { pool, logAudit } = require('../db');
+const { resolveScopedZoneId, NO_ZONE } = require('../lib/zoneScope');
 const { authenticateToken, requireRole } = require('../middleware/auth');
 const {
   calculatePOLineTotal, calculatePOTotal, calculateReceivedQuantity,
@@ -27,11 +28,11 @@ function parseStrictId(raw) {
   return parseInt(raw, 10);
 }
 
+// Shared fail-closed zone scope (lib/zoneScope.js): null = company-wide,
+// a zone id, or NO_ZONE (-1) for a scoped role with no resolvable zone —
+// which matches no row and fails every zone check.
 async function resolveUserZoneId(user) {
-  if (!ZONE_SCOPED_ROLES.includes((user.role || '').toLowerCase())) return null;
-  if (!user.zone) return null;
-  const r = await pool.query('SELECT id FROM zones WHERE name = $1', [user.zone]);
-  return r.rows[0]?.id ?? null;
+  return resolveScopedZoneId(user, { scopedRoles: ZONE_SCOPED_ROLES });
 }
 
 async function generateRequestNumber(client) {
@@ -159,7 +160,7 @@ async function loadRequestWithAccessCheck(user, requestId, client = pool) {
   const request = r.rows[0];
   const myZoneId = await resolveUserZoneId(user);
   if (myZoneId !== null && request.zone_id !== myZoneId) {
-    return { error: { status: 403, message: 'You do not have access to this procurement request.', code: 'FORBIDDEN' } };
+    return { error: { status: 404, message: 'Procurement request not found.', code: 'NOT_FOUND' } };
   }
   return { request };
 }
@@ -186,7 +187,7 @@ router.post('/requests', authenticateToken, requireRole(...SUBMIT_ROLES), async 
       // Non-admin zone is ALWAYS server-resolved — any client-supplied
       // zone_id is never read for this branch at all.
       targetZoneId = await resolveUserZoneId(req.user);
-      if (targetZoneId === null) { await client.query('ROLLBACK'); return res.status(403).json({ error: { message: 'Your account has no resolvable zone.', code: 'FORBIDDEN' } }); }
+      if (targetZoneId === null || targetZoneId === NO_ZONE) { await client.query('ROLLBACK'); return res.status(403).json({ error: { message: 'Your account has no resolvable zone.', code: 'FORBIDDEN' } }); }
     }
 
     const requestNumber = await generateRequestNumber(client);
@@ -289,7 +290,7 @@ router.put('/requests/:id', authenticateToken, requireRole(...SUBMIT_ROLES), asy
     // at all, own-request or approver edit alike.
     if (myZoneId !== null && request.zone_id !== myZoneId) {
       await client.query('ROLLBACK');
-      return res.status(403).json({ error: { message: 'You do not have access to this procurement request.', code: 'FORBIDDEN' } });
+      return res.status(404).json({ error: { message: 'Procurement request not found.', code: 'NOT_FOUND' } });
     }
 
     const pri = priority && ['low', 'normal', 'high'].includes(priority) ? priority : request.priority;
@@ -342,7 +343,7 @@ router.put('/requests/:id/status', authenticateToken, requireRole(...APPROVE_ROL
 
     const myZoneId = await resolveUserZoneId(req.user);
     if (myZoneId !== null && request.zone_id !== myZoneId) {
-      return res.status(403).json({ error: { message: 'You do not have access to this procurement request.', code: 'FORBIDDEN' } });
+      return res.status(404).json({ error: { message: 'Procurement request not found.', code: 'NOT_FOUND' } });
     }
     // Self-approval / self-rejection — hard-blocked, unconditionally,
     // regardless of role. Per the Final Implementation Authorization's
@@ -382,7 +383,7 @@ router.put('/requests/:id/cancel', authenticateToken, requireRole(...SUBMIT_ROLE
       return res.status(403).json({ error: { message: 'You do not have access to cancel this procurement request.', code: 'FORBIDDEN' } });
     }
     if (myZoneId !== null && request.zone_id !== myZoneId) {
-      return res.status(403).json({ error: { message: 'You do not have access to this procurement request.', code: 'FORBIDDEN' } });
+      return res.status(404).json({ error: { message: 'Procurement request not found.', code: 'NOT_FOUND' } });
     }
 
     const updated = await pool.query(
@@ -411,7 +412,7 @@ async function loadPoWithAccessCheck(user, poId, client = pool) {
   const po = r.rows[0];
   const myZoneId = await resolveUserZoneId(user);
   if (myZoneId !== null && po.request_zone_id !== myZoneId) {
-    return { error: { status: 403, message: 'You do not have access to this purchase order.', code: 'FORBIDDEN' } };
+    return { error: { status: 404, message: 'Purchase order not found.', code: 'NOT_FOUND' } };
   }
   return { po };
 }
@@ -433,7 +434,7 @@ router.post('/purchase-orders', authenticateToken, requireRole(...PO_ROLES), asy
     const request = reqRes.rows[0];
     if (request.status !== 'approved') { await client.query('ROLLBACK'); return res.status(409).json({ error: { message: 'A purchase order can only be created from an approved procurement request.', code: 'CONFLICT' } }); }
     const myZoneId = await resolveUserZoneId(req.user);
-    if (myZoneId !== null && request.zone_id !== myZoneId) { await client.query('ROLLBACK'); return res.status(403).json({ error: { message: 'You do not have access to this procurement request.', code: 'FORBIDDEN' } }); }
+    if (myZoneId !== null && request.zone_id !== myZoneId) { await client.query('ROLLBACK'); return res.status(404).json({ error: { message: 'Procurement request not found.', code: 'NOT_FOUND' } }); }
 
     const supplierRes = await client.query('SELECT * FROM suppliers WHERE id = $1', [supplierId]);
     if (supplierRes.rows.length === 0) { await client.query('ROLLBACK'); return res.status(404).json({ error: { message: 'Supplier not found.', code: 'NOT_FOUND' } }); }
@@ -656,7 +657,7 @@ router.post('/purchase-orders/:id/receipts', authenticateToken, requireRole(...P
     if (poRes.rows.length === 0) { await client.query('ROLLBACK'); return res.status(404).json({ error: { message: 'Purchase order not found.', code: 'NOT_FOUND' } }); }
     const po = poRes.rows[0];
     const myZoneId = await resolveUserZoneId(req.user);
-    if (myZoneId !== null && po.request_zone_id !== myZoneId) { await client.query('ROLLBACK'); return res.status(403).json({ error: { message: 'You do not have access to this purchase order.', code: 'FORBIDDEN' } }); }
+    if (myZoneId !== null && po.request_zone_id !== myZoneId) { await client.query('ROLLBACK'); return res.status(404).json({ error: { message: 'Purchase order not found.', code: 'NOT_FOUND' } }); }
     if (!['ordered', 'partially_received'].includes(po.status)) {
       await client.query('ROLLBACK');
       return res.status(409).json({ error: { message: `Purchase order is ${po.status} and cannot receive goods.`, code: 'CONFLICT' } });

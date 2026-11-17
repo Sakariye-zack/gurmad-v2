@@ -7,6 +7,7 @@ import { useTransactions, useTransactionsSummary, downloadTransactionsCsv } from
 import { useI18n } from '../../i18n/I18nContext.jsx';
 import { fmtByCurrency } from '../../lib/money.js';
 import { PAYMENT_STATUS_MAP, fmtMoney, methodLabel, paymentChannelLabel, recordedByLabel, fmtDateTime } from './financeUtils.js';
+import MoneyReceivedNote from '../../components/MoneyReceivedNote.jsx';
 import './finance.css';
 
 // Transactions — read-only ledger of every payment (GET /payments/transactions).
@@ -86,7 +87,7 @@ export default function TransactionsPage() {
           )}
         </Card>
       </div>
-      <div className="fin-note" style={{ margin: '-8px 0 14px' }}>{t('fr.tx.receivedNote')}</div>
+      <MoneyReceivedNote style={{ margin: '-8px 0 14px' }} />
 
       <Card style={{ padding: '14px', marginBottom: '14px' }}>
         <div className="fin-tx-bar">

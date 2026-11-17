@@ -1,5 +1,6 @@
 const express = require('express');
 const { pool, logAudit } = require('../db');
+const { resolveScopedZoneId } = require('../lib/zoneScope');
 const { authenticateToken, requireRole } = require('../middleware/auth');
 // P1 Functional Gaps — Customer Detail's Collection History section
 // reuses Module 8's own getCollectionHistory(), exactly like
@@ -41,11 +42,16 @@ function parseStrictId(raw) {
   return parseInt(raw, 10);
 }
 
+// Shared fail-closed zone scope (lib/zoneScope.js): null = company-wide,
+// a zone id, or NO_ZONE (-1) for a scoped role with no resolvable zone —
+// which matches no row and fails every zone check.
+// Owner rule (risk fix round): every staff user sees ONLY their own
+// district's customers — cashiers included for READS (list, summary,
+// export, detail, history, number requests). Write rules are unchanged
+// (assertZoneWritable / bulk check ZONE_SCOPED_ROLES before calling this).
+const READ_ZONE_SCOPED_ROLES = [...ZONE_SCOPED_ROLES, 'cashier'];
 async function resolveUserZoneId(user) {
-  if (!ZONE_SCOPED_ROLES.includes((user.role || '').toLowerCase())) return null;
-  if (!user.zone) return null;
-  const r = await pool.query('SELECT id FROM zones WHERE name = $1', [user.zone]);
-  return r.rows[0]?.id ?? null;
+  return resolveScopedZoneId(user, { scopedRoles: READ_ZONE_SCOPED_ROLES });
 }
 
 // Door number (route #): trimmed; blank -> null; max 20 chars. Returns
@@ -327,10 +333,10 @@ const balanceLateral = (rateRef) => `LEFT JOIN LATERAL (
 async function resolveBalanceScope(user) {
   const role = (user.role || '').toLowerCase();
   if (!BALANCE_ROLES.includes(role)) return { allowed: false, zoneId: null };
-  // Mirrors routes/invoices.js resolveUserZoneId exactly.
-  if (!BALANCE_ZONE_SCOPED_ROLES.includes(role) || !user.zone) return { allowed: true, zoneId: null };
-  const r = await pool.query('SELECT id FROM zones WHERE name = $1', [user.zone]);
-  return { allowed: true, zoneId: r.rows[0]?.id ?? null };
+  // Mirrors routes/invoices.js resolveUserZoneId exactly (shared fail-closed
+  // helper): a balance-scoped role with no resolvable zone gets NO_ZONE, so
+  // no row is inside its balance scope.
+  return { allowed: true, zoneId: await resolveScopedZoneId(user, { scopedRoles: BALANCE_ZONE_SCOPED_ROLES }) };
 }
 
 const qerr = (status, message, code = 'VALIDATION') => ({ error: { status, body: { error: { message, code } } } });
