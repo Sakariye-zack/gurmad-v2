@@ -31,6 +31,7 @@ import { CUSTOMERS_LIST } from './customersList.js';
 import { GROUPS_V2 } from './groupsV2.js';
 import { DEBTS_V2 } from './debtsV2.js';
 import { RISK_FIXES } from './riskFixes.js';
+import { DASHBOARD_CHARTS } from './dashboardCharts.js';
 
 export const TRANSLATIONS = {
   ...COMMON,
@@ -54,6 +55,7 @@ export const TRANSLATIONS = {
   ...GROUPS_V2,
   ...DEBTS_V2,
   ...RISK_FIXES,
+  ...DASHBOARD_CHARTS,
   // Sidebar — top-level + group names
   'nav.dashboard': { en: 'Dashboard', so: 'Guriga' },
   'nav.group.operations': { en: 'Operations', so: 'Hawlaha' },

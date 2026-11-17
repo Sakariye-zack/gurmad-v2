@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef, lazy, Suspense } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { LayoutDashboard, Users, ClipboardList, Wallet, Plus, TrendingUp, Wallet2, RefreshCw, Clock, Receipt, ListChecks, MapPin, Truck, HardDrive, AlertTriangle, CheckCircle2, ClipboardCheck, ChevronDown } from 'lucide-react';
 import { PageHeader, StatCard, Button, DataTable, LoadingState, ErrorState, Card } from '../components/ui/index.js';
@@ -8,6 +8,36 @@ import { useCurrentZone } from '../hooks/useCurrentZone.js';
 import { useDashboardSummary, useOperationsToday, useSetupHealth } from '../hooks/useDashboard.js';
 import { useI18n } from '../i18n/I18nContext.jsx';
 import MoneyIntegrityCard from './MoneyIntegrityCard.jsx';
+
+// Trends charts: their own lazy chunk, fetched only once the section is
+// near the viewport, so the Dashboard's first paint is unchanged.
+const TrendsSection = lazy(() => import('./dashboard/TrendsSection.jsx'));
+const TRENDS_ROLES = ['admin', 'gudoomiye', 'zone_accountant'];
+
+function LazyTrends({ role }) {
+  const ref = useRef(null);
+  const [visible, setVisible] = useState(() => typeof IntersectionObserver === 'undefined');
+  useEffect(() => {
+    if (visible || !ref.current) return undefined;
+    const io = new IntersectionObserver((entries) => {
+      if (entries.some((e) => e.isIntersecting)) { setVisible(true); io.disconnect(); }
+    }, { rootMargin: '300px 0px' });
+    io.observe(ref.current);
+    // Safety net: browsers that throttle observers (background tabs, some
+    // webviews) still get the charts shortly after first paint.
+    const timer = setTimeout(() => setVisible(true), 4000);
+    return () => { io.disconnect(); clearTimeout(timer); };
+  }, [visible]);
+  return (
+    <div ref={ref} style={{ minHeight: visible ? undefined : '240px' }}>
+      {visible && (
+        <Suspense fallback={<div style={{ minHeight: '240px' }} />}>
+          <TrendsSection role={role} />
+        </Suspense>
+      )}
+    </div>
+  );
+}
 
 // Module 9 — Dashboard. Composition + presentation ONLY: every figure
 // here comes from the already-computed /v2/dashboard/summary response,
@@ -216,7 +246,7 @@ const linkChipStyle = {
 function DashboardContent({ summary, role, navigate }) {
   if (role === 'collector') return <CollectorDashboard summary={summary} />;
   if (role === 'head_of_cashiers' || role === 'cashier') return <FinancialOnlyDashboard summary={summary} navigate={navigate} />;
-  return <FullDashboard summary={summary} navigate={navigate} />;
+  return <FullDashboard summary={summary} navigate={navigate} role={role} />;
 }
 
 function CollectorDashboard({ summary }) {
@@ -275,7 +305,7 @@ function FinancialOnlyDashboard({ summary, navigate }) {
   );
 }
 
-function FullDashboard({ summary, navigate }) {
+function FullDashboard({ summary, navigate, role }) {
   const { t } = useI18n();
   const e = summary.executive || {};
   const rev = e.revenue || {};
@@ -313,6 +343,8 @@ function FullDashboard({ summary, navigate }) {
         <StatCard label={t('status.pending')} value={e.pending ?? 0} icon={Clock} onClick={() => navigate('/reports?tab=history&status=pending')} />
         <StatCard label={t('dash.outstanding_balance')} value={`$${(rev.outstanding || 0).toFixed(2)}`} accent="var(--warning)" onClick={() => navigate('/financial/invoices?status=unpaid')} />
       </div>
+
+      {TRENDS_ROLES.includes(role) && <LazyTrends role={role} />}
 
       <span style={sectionLabelStyle}>{t('dash.zone_performance')}</span>
       <div style={{ marginBottom: '24px' }}>

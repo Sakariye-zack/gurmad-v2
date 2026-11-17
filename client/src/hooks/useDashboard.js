@@ -30,3 +30,16 @@ export function useSetupHealth(enabled = true) {
     staleTime: 60 * 1000,
   });
 }
+
+// Trends charts (admin / gudoomiye / zone accountant). Read-only series from
+// GET /v2/dashboard/charts; the previous period stays on screen while a new
+// one loads (no layout jump).
+export function useDashboardCharts(days, enabled = true) {
+  return useQuery({
+    queryKey: ['v2', 'dashboard', 'charts', days],
+    queryFn: () => apiClient.get(`/v2/dashboard/charts?days=${days}`),
+    enabled,
+    staleTime: 60 * 1000,
+    placeholderData: (prev) => prev,
+  });
+}

@@ -892,4 +892,9 @@ router.put('/:id/status', authenticateToken, requireRole(...SETTLE_ROLES), async
   }
 });
 
+// Read-only reuse of THE debt view (remaining / state / age bucket) by the
+// Dashboard Trends "Debts aging" chart, so its buckets always equal the
+// Debts page's own figures.
+router.debtViewSql = debtViewSql;
+
 module.exports = router;

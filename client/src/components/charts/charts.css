@@ -1,0 +1,125 @@
+/* Dashboard chart set — hand-written SVG/CSS, no chart library.
+   Colours come from the design tokens (tokens.css: --chart-*, --method-*),
+   so light and dark both work and a payment method keeps one colour
+   everywhere. Marks follow the dataviz spec: bars <= 24px, 4px rounded
+   data end and square baseline, 2px surface gap between stacked segments,
+   hairline solid grid, text in text tokens (never the series colour). */
+
+.ch-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 440px), 1fr)); gap: 16px; }
+.ch-grid.is-refetching { opacity: .55; transition: opacity .15s ease; }
+
+.ch-card {
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm); padding: 14px 16px 16px; min-width: 0; display: flex; flex-direction: column; gap: 10px;
+}
+.ch-card-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px 12px; flex-wrap: wrap; }
+.ch-card-title { font-size: 14px; font-weight: 800; margin: 0; line-height: 1.3; }
+.ch-card-sub { font-size: 12px; color: var(--text-muted); margin-top: 2px; }
+.ch-card-actions { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.ch-card-foot { font-size: 11px; color: var(--text-muted); }
+
+/* Segmented toggles + the period chips share one look. */
+.ch-seg { display: inline-flex; border: 1px solid var(--border); border-radius: 999px; padding: 2px; background: var(--bg); }
+.ch-seg button {
+  border: none; background: transparent; border-radius: 999px; padding: 4px 10px; min-height: 30px;
+  font-size: 12px; font-weight: 700; color: var(--text-muted); cursor: pointer; white-space: nowrap;
+}
+.ch-seg button[aria-pressed='true'] { background: var(--surface); color: var(--text); box-shadow: var(--shadow-sm); }
+.ch-tablebtn {
+  border: 1px solid var(--border); background: var(--surface); border-radius: 999px; padding: 4px 10px; min-height: 30px;
+  font-size: 12px; font-weight: 700; color: var(--text-muted); cursor: pointer; display: inline-flex; align-items: center; gap: 5px;
+}
+.ch-tablebtn[aria-pressed='true'] { color: var(--text); border-color: var(--text-muted); }
+
+.ch-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
+.ch-toolbar-label { font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: .04em; color: var(--text-muted); }
+
+/* Legend: above the plot, left-aligned; rect keys for bars/areas. */
+.ch-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: var(--text-muted); }
+.ch-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.ch-legend i { width: 10px; height: 10px; border-radius: 2px; display: inline-block; flex: none; }
+
+/* Plot wrapper: positions the tooltip; focusable for keyboard reading. */
+.ch-plot { position: relative; width: 100%; min-width: 0; touch-action: pan-y; }
+.ch-plot:focus-visible { outline: 2px solid var(--brand); outline-offset: 4px; border-radius: 6px; }
+.ch-plot svg { display: block; overflow: visible; }
+.ch-axis-text { fill: var(--text-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.ch-grid-line { stroke: var(--chart-grid); stroke-width: 1; shape-rendering: crispEdges; }
+.ch-base-line { stroke: var(--chart-axis); stroke-width: 1; shape-rendering: crispEdges; }
+.ch-col { transition: opacity .12s ease; }
+.ch-col.is-dim { opacity: .45; }
+.ch-cursor { fill: var(--text); opacity: .05; }
+
+.ch-tip {
+  position: absolute; z-index: 5; pointer-events: none; min-width: 140px; max-width: 240px;
+  background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-md); padding: 8px 10px; font-size: 12px; line-height: 1.35;
+}
+.ch-tip-title { font-size: 11px; font-weight: 700; color: var(--text-muted); margin-bottom: 4px; }
+.ch-tip-row { display: flex; align-items: center; gap: 8px; justify-content: space-between; }
+.ch-tip-row + .ch-tip-row { margin-top: 2px; }
+.ch-tip-key { display: inline-flex; align-items: center; gap: 6px; color: var(--text-muted); min-width: 0; }
+.ch-tip-key i { width: 10px; height: 2px; border-radius: 1px; display: inline-block; flex: none; }
+.ch-tip-val { font-weight: 800; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ch-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+/* Horizontal ranked bars (HTML/CSS). */
+.ch-hbars { display: flex; flex-direction: column; gap: 8px; }
+.ch-hbar {
+  display: grid; grid-template-columns: minmax(84px, 36%) 1fr; gap: 4px 10px; align-items: center;
+  border-radius: 6px; padding: 2px 4px; margin: 0 -4px; cursor: default; position: relative;
+}
+.ch-hbar:hover, .ch-hbar:focus-visible { background: var(--bg); }
+.ch-hbar:focus-visible { outline: 2px solid var(--brand); outline-offset: 1px; }
+.ch-hbar-label { font-size: 12px; font-weight: 700; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ch-hbar-label small { display: block; font-weight: 500; color: var(--text-muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; }
+.ch-hbar-track { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.ch-hbar-fill { height: 14px; border-radius: 0 4px 4px 0; flex: none; min-width: 2px; }
+.ch-hbar-val { font-size: 12px; font-weight: 800; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ch-hbar-val small { font-weight: 600; color: var(--text-muted); margin-left: 4px; }
+
+.ch-multiples { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 14px 20px; }
+.ch-multiple-title { font-size: 12px; font-weight: 700; color: var(--text-muted); margin-bottom: 6px; }
+
+/* Donut */
+.ch-donut { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; }
+.ch-donut svg { flex: none; }
+.ch-donut-total { fill: var(--text); font-size: 15px; font-weight: 800; font-variant-numeric: tabular-nums; }
+.ch-donut-cap { fill: var(--text-muted); font-size: 10px; font-weight: 700; }
+.ch-donut-legend { flex: 1 1 180px; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.ch-donut-item {
+  display: grid; grid-template-columns: auto 1fr auto; gap: 2px 8px; align-items: center; padding: 5px 6px; border-radius: 6px;
+  border: none; background: none; text-align: left; width: 100%; cursor: default;
+}
+.ch-donut-item:hover, .ch-donut-item:focus-visible, .ch-donut-item.is-active { background: var(--bg); }
+.ch-donut-item i { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
+.ch-donut-item .n { font-size: 13px; font-weight: 700; }
+.ch-donut-item .v { font-size: 13px; font-weight: 800; font-variant-numeric: tabular-nums; text-align: right; }
+.ch-donut-item .s { grid-column: 2 / 4; font-size: 11px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+
+/* Stat tiles inside a chart card (a single district is a number, not a bar). */
+.ch-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; }
+.ch-stat { background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 10px 12px; }
+.ch-stat .k { font-size: 11px; font-weight: 700; color: var(--text-muted); }
+.ch-stat .v { font-size: 20px; font-weight: 800; margin-top: 2px; overflow-wrap: anywhere; }
+
+/* Table view */
+.ch-table-wrap { overflow-x: auto; max-height: 320px; overflow-y: auto; border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.ch-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.ch-table th { position: sticky; top: 0; background: var(--bg); text-align: left; font-weight: 800; color: var(--text-muted); padding: 7px 10px; white-space: nowrap; }
+.ch-table td { padding: 6px 10px; border-top: 1px solid var(--border); white-space: nowrap; }
+.ch-table td.num, .ch-table th.num { text-align: right; font-variant-numeric: tabular-nums; }
+
+/* Empty / skeleton */
+.ch-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; min-height: 160px; text-align: center; color: var(--text-muted); font-size: 13px; padding: 12px; }
+.ch-empty strong { color: var(--text); font-size: 13px; }
+.ch-skel { border-radius: 8px; background: linear-gradient(90deg, var(--bg) 0%, var(--border) 50%, var(--bg) 100%); background-size: 200% 100%; animation: ch-shimmer 1.2s ease-in-out infinite; }
+@keyframes ch-shimmer { from { background-position: 100% 0; } to { background-position: -100% 0; } }
+
+@media (forced-colors: active) {
+  .ch-hbar-fill, .ch-legend i, .ch-donut-item i { forced-color-adjust: none; }
+}
+@media (max-width: 480px) {
+  .ch-card { padding: 12px; }
+  .ch-hbar { grid-template-columns: minmax(70px, 34%) 1fr; }
+}
