@@ -173,7 +173,7 @@ export default function PortalSignup() {
   );
 }
 
-const wrapStyle = { alignItems: 'flex-start', padding: '56px 16px 40px', boxSizing: 'border-box' };
+const wrapStyle = { alignItems: 'flex-start', padding: '48px 16px 40px', boxSizing: 'border-box' };
 const cardStyle = { ...authCardStyle, width: '100%', maxWidth: '460px', padding: '30px 28px', position: 'relative', boxSizing: 'border-box' };
 const labelStyle = { display: 'block', fontSize: '13px', fontWeight: 600, color: 'var(--text)', marginTop: '14px', marginBottom: '6px' };
 const hintStyle = { fontSize: '11px', color: 'var(--text-muted)', marginTop: '4px' };
