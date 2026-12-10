@@ -1,10 +1,10 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Wallet2, Plus, FileCheck2, Search, Clock, AlertTriangle, Landmark, Banknote, Hourglass } from 'lucide-react';
+import { Wallet2, Plus, FileCheck2, Search, Clock, AlertTriangle, Landmark, Banknote, Hourglass, HandCoins } from 'lucide-react';
 import { PageHeader, Button, LoadingState, ErrorState } from '../../components/ui/index.js';
 import RoleGate from '../../components/RoleGate.jsx';
 import { useAuth } from '../../auth/AuthContext.jsx';
-import { useCashouts, useCashoutSummary, useUncoveredPayments, useCashiers } from '../../hooks/useCashouts.js';
+import { useCashouts, useCashoutSummary, useUncoveredPayments, useCashiers, useCollectorHoldings } from '../../hooks/useCashouts.js';
 import { useZonesList } from '../../hooks/useCustomers.js';
 import { useI18n } from '../../i18n/I18nContext.jsx';
 import { fmtDate, fmtDateTime } from './financeUtils.js';
@@ -29,6 +29,7 @@ export default function CashoutsListPage() {
   const { data, isLoading, error, refetch } = useCashouts({ ...filters, q });
   const summary = useCashoutSummary();
   const uncovered = useUncoveredPayments();
+  const holdings = useCollectorHoldings();
   const { data: zonesData } = useZonesList();
   const cashiersQ = useCashiers();
   const cashouts = data?.data || [];
@@ -80,6 +81,8 @@ export default function CashoutsListPage() {
         // never past "now": a cashout cannot cover time that has not happened yet
         periodEnd: row.suggested_end && new Date(row.suggested_end) < new Date() ? row.suggested_end : new Date(),
       })} />
+
+      <CollectorHoldingsPanel query={holdings} />
 
       <div className="co-filters">
         <label className="co-search">
@@ -223,6 +226,44 @@ function UncoveredPanel({ query, canCreate, onCashOut }) {
                   </RoleGate>
                 )}
               </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+// Collector money chain, phase 1 — READ-ONLY: money collectors took in the
+// field that no cashout covers yet (collector cashouts arrive in phase 2).
+// Kept apart from "Not yet cashed out" (cashiers only) so field money is
+// never silently invisible.
+function CollectorHoldingsPanel({ query }) {
+  const { t } = useI18n();
+  const rows = query.data?.data || [];
+  if (query.isLoading || query.error || rows.length === 0) return null;
+  const totals = query.data?.meta?.totals || { USD: 0, SLSH: 0 };
+  return (
+    <div className="co-card co-unc" aria-labelledby="co-hold-title">
+      <div className="co-card-head">
+        <h3 id="co-hold-title"><HandCoins size={16} color="var(--accent-ink)" aria-hidden="true" /> {t('co2.hold.title')}</h3>
+        <span className="co-note">{t('co2.hold.hint', undefined, { total: fmtPair(totals), n: rows.length })}</span>
+      </div>
+      <div className="co-unc-list">
+        {rows.map((r) => {
+          const days = ageDays(r.oldest_at);
+          return (
+            <div key={r.collector_id} className="co-unc-row">
+              <Person name={r.collector_name} id={r.collector_id} sub={[r.zone, t('collector.role')].filter(Boolean).join(' · ')} />
+              <div>
+                <div className="co-unc-amt">{fmtPair(r.amounts)}</div>
+                <div className="co-unc-meta">{t('co2.hold.split', undefined, { cash: fmtPair(r.cash), electronic: fmtPair(r.electronic) })}</div>
+              </div>
+              <div className="co-unc-cnt">
+                <div className="co-unc-meta">{t('co2.unc.payments', undefined, { n: r.payment_count })}</div>
+                <div className={`co-unc-meta${days > 1 ? ' co-old' : ''}`} title={fmtDateTime(r.oldest_at)}>{t('co2.unc.oldest', undefined, { d: days })}</div>
+              </div>
+              <div />
             </div>
           );
         })}

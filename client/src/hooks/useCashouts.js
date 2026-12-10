@@ -23,6 +23,10 @@ export function useCashoutSummary() {
 export function useUncoveredPayments() {
   return useQuery({ queryKey: ['v2', 'cashouts', 'uncovered'], queryFn: () => apiClient.get('/v2/cashouts/uncovered') });
 }
+// Collector money chain, phase 1: read-only "Collectors holding cash".
+export function useCollectorHoldings() {
+  return useQuery({ queryKey: ['v2', 'cashouts', 'collectors-holding'], queryFn: () => apiClient.get('/v2/cashouts/collectors-holding') });
+}
 export function useDepositAccounts(all = false) {
   return useQuery({ queryKey: ['v2', 'cashouts', 'deposit-accounts', all], queryFn: () => apiClient.get(`/v2/cashouts/deposit-accounts${all ? '?all=1' : ''}`) });
 }
