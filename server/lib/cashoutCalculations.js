@@ -125,7 +125,7 @@ const curOf = (c) => (c === 'SLSH' ? 'SLSH' : 'USD');
 // Transactions / Reports); the cash + electronic buckets of a cashout are
 // exactly the money-received rows of its covered payments. The legacy
 // expected_amount (which also counts debt-marked rows) is unchanged.
-const { bucketForMethod, RECEIVED_SQL } = require('./moneyReceived');
+const { bucketForMethod, RECEIVED_SQL, PAYMENT_CUSTOMER_FROM } = require('./moneyReceived');
 
 async function getCashoutControls(client = pool) {
   const r = await client.query('SELECT cashout_tolerance_usd, cashout_admin_threshold_usd FROM company_settings WHERE id = 1');
@@ -587,6 +587,59 @@ async function listUncoveredPayments({ zoneName = null, cashierId = null, client
   }));
 }
 
+// "Collectors holding cash" (collector money chain, phase 1): per COLLECTOR,
+// the money received (lib/moneyReceived RECEIVED_SQL) that they recorded in
+// the field and that no live cashout covers (COVERED_SQL — the very same
+// "covered" rule as the "Not yet cashed out" panel above, so the two lists
+// never disagree). READ-ONLY: collector cashouts arrive in phase 2; until
+// then this list makes field money visible instead of silently missing from
+// the cashier-only panel. Scope (caller-resolved, fail closed upstream):
+//   zoneId      — only payments on customers of this district;
+//   leaderUserId — only payments on customers whose Sub Zone has this
+//                 cashier (routes.cashier_user_id) or whose Group this user
+//                 leads (groups.leader_user_id).
+// Amounts are kept per currency and split cash / electronic (ZAAD, eDahab).
+async function listCollectorHoldings({ zoneId = null, leaderUserId = null, client = pool } = {}) {
+  const params = [];
+  const where = [];
+  if (zoneId !== null) { params.push(zoneId); where.push(`mr_c.zone_id = $${params.length}`); }
+  if (leaderUserId !== null) {
+    params.push(leaderUserId);
+    where.push(`(EXISTS (SELECT 1 FROM routes hr WHERE hr.id = mr_c.route_id AND hr.cashier_user_id = $${params.length})
+              OR EXISTS (SELECT 1 FROM groups hg WHERE hg.id = mr_c.group_id AND hg.leader_user_id = $${params.length}))`);
+  }
+  const r = await client.query(
+    `WITH h AS (
+       SELECT p.cashier_id, p.method, p.currency, p.amount, p.amount_usd, p.created_at
+       ${PAYMENT_CUSTOMER_FROM('p')}
+       JOIN v2_users u ON u.id = p.cashier_id AND u.role = 'collector'
+       WHERE ${RECEIVED_SQL('p')} AND NOT ${COVERED_SQL('p')}
+         ${where.length ? `AND ${where.join(' AND ')}` : ''}
+     )
+     SELECT h.cashier_id, u.username, u.full_name, u.zone, COUNT(*)::int AS payment_count,
+            COALESCE(SUM(h.amount) FILTER (WHERE h.currency = 'USD'), 0) AS usd,
+            COALESCE(SUM(h.amount) FILTER (WHERE h.currency = 'SLSH'), 0) AS slsh,
+            COALESCE(SUM(h.amount) FILTER (WHERE h.currency = 'USD' AND h.method IN ('cash', 'slsh')), 0) AS cash_usd,
+            COALESCE(SUM(h.amount) FILTER (WHERE h.currency = 'SLSH' AND h.method IN ('cash', 'slsh')), 0) AS cash_slsh,
+            COALESCE(SUM(h.amount_usd), 0) AS usd_equiv,
+            MIN(h.created_at) AS oldest_at, MAX(h.created_at) AS newest_at
+     FROM h JOIN v2_users u ON u.id = h.cashier_id
+     GROUP BY h.cashier_id, u.username, u.full_name, u.zone
+     ORDER BY MIN(h.created_at) ASC, h.cashier_id ASC`,
+    params
+  );
+  return r.rows.map((x) => {
+    const amounts = { USD: round(Number(x.usd), 2), SLSH: round(Number(x.slsh), 2) };
+    const cash = { USD: round(Number(x.cash_usd), 2), SLSH: round(Number(x.cash_slsh), 2) };
+    return {
+      collector_id: x.cashier_id, collector_name: x.full_name || x.username, username: x.username, zone: x.zone,
+      payment_count: x.payment_count, amounts, cash,
+      electronic: { USD: round(amounts.USD - cash.USD, 2), SLSH: round(amounts.SLSH - cash.SLSH, 2) },
+      usd_equiv: round(Number(x.usd_equiv), 2), oldest_at: x.oldest_at, newest_at: x.newest_at,
+    };
+  });
+}
+
 // Monitor planning (pure): which alerts to send now, given the overdue
 // pending cashouts, the stale uncovered cashiers, the unverified deposits
 // and the alert keys already sent today. Each item alerts at most once per
@@ -626,5 +679,5 @@ module.exports = {
   CURRENCIES, METHODS, ELECTRONIC_METHODS, CURRENCY_EPS, DENOMINATIONS, DEFAULT_CONTROLS,
   bucketForMethod, getCashoutControls, getCurrentRate, foldExpected, computeBreakdownForPeriod, listElectronicPayments,
   normalizeCashCount, normalizeElectronicConfirm, resolveElectronicConfirm, buildBreakdown, classifyVariance, computeDepositStatus, requiredDeposit,
-  getCashoutV2Since, listUncoveredPayments, planCashoutAlerts, PENDING_OVERDUE_HOURS, UNCOVERED_STALE_DAYS, DEPOSIT_UNVERIFIED_HOURS,
+  getCashoutV2Since, listUncoveredPayments, listCollectorHoldings, COVERED_SQL, planCashoutAlerts, PENDING_OVERDUE_HOURS, UNCOVERED_STALE_DAYS, DEPOSIT_UNVERIFIED_HOURS,
 };

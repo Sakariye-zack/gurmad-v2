@@ -120,6 +120,10 @@ const TAXONOMY = {
   'cashout_deposit_account.create': { category: 'Financial', severity: 'INFO' },
   'cashout_deposit_account.update': { category: 'Financial', severity: 'INFO' },
   'exchange_rate.create':        { category: 'Financial', severity: 'INFO' },
+  // Collector money chain, phase 1 — payments taken in the field.
+  'collector.payment_recorded':  { category: 'Financial', severity: 'INFO' },
+  'collector.payment_rejected':  { category: 'Financial', severity: 'WARNING' },
+  'collector.zaad_requested':    { category: 'Financial', severity: 'INFO' },
 
   // Cashout Documents
   'cashout.attachment_upload':  { category: 'Cashout Documents', severity: 'INFO' },

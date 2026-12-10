@@ -10,7 +10,7 @@ const {
   computeExpectedForPeriod, hasOverlappingCashout, EPSILON, DENOMINATIONS, CURRENCIES,
   getCashoutControls, getCurrentRate, computeBreakdownForPeriod, listElectronicPayments, normalizeCashCount,
   normalizeElectronicConfirm, resolveElectronicConfirm, buildBreakdown, classifyVariance, computeDepositStatus, requiredDeposit,
-  listUncoveredPayments,
+  listUncoveredPayments, listCollectorHoldings,
 } = require('../lib/cashoutCalculations');
 const { computeAssignment } = require('../lib/cashierAssignment');
 const { getTimezone } = require('../lib/autoBilling');
@@ -304,6 +304,30 @@ router.get('/uncovered', authenticateToken, requireRole(...VIEW_ROLES), async (r
     res.json({ data: rows });
   } catch (err) {
     res.status(500).json({ error: { message: 'Failed to load uncovered payments.', code: 'INTERNAL' } });
+  }
+});
+
+// GET /collectors-holding — "Collectors holding cash" (collector money
+// chain, phase 1): read-only, per collector, the field money not yet covered
+// by any live cashout (lib/cashoutCalculations listCollectorHoldings).
+// Scope, fail closed (lib/zoneScope):
+//   admin / head_of_cashiers — every collector;
+//   gudoomiye / zone_accountant — payments on customers of their district;
+//   cashier — payments on customers of their district whose Sub Zone they
+//     hold (routes.cashier_user_id) or whose Group they lead.
+// A scoped role without a resolvable district sees an empty list.
+const HOLDINGS_ROLES = ['admin', 'head_of_cashiers', 'gudoomiye', 'zone_accountant', 'cashier'];
+router.get('/collectors-holding', authenticateToken, requireRole(...HOLDINGS_ROLES), async (req, res) => {
+  try {
+    const zs = await resolveZoneScope(req.user, { scopedRoles: [...ZONE_SCOPED_ROLES, 'cashier'] });
+    if (zs.mode === 'none') return res.json({ data: [], meta: { totals: { USD: 0, SLSH: 0 }, collectors: 0 } });
+    const isCashier = (req.user.role || '').toLowerCase() === 'cashier';
+    const rows = await listCollectorHoldings({ zoneId: zs.mode === 'zone' ? zs.zoneId : null, leaderUserId: isCashier ? req.user.id : null });
+    const totals = rows.reduce((t, r) => ({ USD: t.USD + r.amounts.USD, SLSH: t.SLSH + r.amounts.SLSH }), { USD: 0, SLSH: 0 });
+    res.json({ data: rows, meta: { totals: { USD: Number(totals.USD.toFixed(2)), SLSH: Number(totals.SLSH.toFixed(2)) }, collectors: rows.length } });
+  } catch (err) {
+    console.error('collectors-holding failed:', err && err.message);
+    res.status(500).json({ error: { message: 'Failed to load collector holdings.', code: 'INTERNAL' } });
   }
 });
 

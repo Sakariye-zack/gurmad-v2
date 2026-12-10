@@ -2193,6 +2193,26 @@ async function runMigrations() {
   await runDebtsV2Migrations();
   await runPortalActivationMigrations();
   await runMoneyIntegrityMigrations();
+  await runCollectorMoneyMigrations();
+}
+
+// ============================================================
+// Collector money chain, phase 1 — collector field collection.
+// Additive and idempotent. A collector-recorded payment keeps
+// payments.cashier_id meaning "recorded_by" (the collector's user id) and
+// carries channel 'collector'. client_action_uuid is the offline action
+// uuid the collector app generated: UNIQUE per recording user, so a replay
+// of the same action can never create a second payment. client_captured_at
+// is the device time the payment was taken in the field (informational —
+// every money period still uses created_at, the server time it was
+// recorded).
+// ============================================================
+async function runCollectorMoneyMigrations() {
+  await pool.query(`ALTER TABLE payments ADD COLUMN IF NOT EXISTS client_action_uuid UUID;`);
+  await pool.query(`ALTER TABLE payments ADD COLUMN IF NOT EXISTS client_captured_at TIMESTAMPTZ;`);
+  await pool.query(`CREATE UNIQUE INDEX IF NOT EXISTS uq_payments_client_action ON payments(cashier_id, client_action_uuid) WHERE client_action_uuid IS NOT NULL;`);
+  // "My collections" / "to hand over": one collector's payments by day.
+  await pool.query(`CREATE INDEX IF NOT EXISTS idx_payments_collector_day ON payments(cashier_id, created_at) WHERE channel = 'collector';`);
 }
 
 // Risk fix 8 — money integrity checker: one state row with the latest run

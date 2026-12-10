@@ -11,6 +11,8 @@ const logger = require('../lib/logger');
 const { rejectIfInfected } = require('../lib/virusScan');
 const { recordLocationHistory, activeWorkWhere, ACTIVE_WORK_FROM } = require('../lib/locationHistory');
 const { getTimezone, localParts } = require('../lib/autoBilling');
+const collectorMoney = require('../lib/collectorMoney');
+const collectorMoneyRouter = require('./collectorMoney');
 
 const router = express.Router();
 
@@ -24,6 +26,9 @@ const router = express.Router();
 // recorded action_uuid — see applyStatusChangeAction() below for the
 // disclosed limitation this implies under true concurrency.
 router.use(authenticateToken);
+// Collector money chain, phase 1: POST /payments, POST /payments/zaad-request,
+// GET /my-collections, GET /payments/:id/receipt (routes/collectorMoney.js).
+router.use(collectorMoneyRouter);
 
 // ---------- Shared identity resolution (deliberately duplicated) ----------
 //
@@ -61,12 +66,23 @@ function parsePositiveInt(raw) {
 //
 // JWT-identity-scoped (never a client-supplied employee id), minimized
 // response fields (no billing/financial data), zero schema change.
+//
+// Collector money chain, phase 1: each customer now carries a minimal money
+// block (`money`: open invoices, open debts, customer_total_due per
+// currency — lib/collectorMoney.loadMoneyBlocks, set-based, no N+1) for HIS
+// customers only, plus `due_customers` (his Sub Zone customers owing money
+// who are not on today's lists — debts can be collected any day) and the
+// current exchange rate (for the cross-currency hint in the app). No payment
+// history, no other cashier's data, no totals beyond his own customers.
 router.get('/my-assignments', requireRole('collector', 'admin'), async (req, res) => {
   try {
     const employeeId = await resolveEmployeeIdForUser(req.user);
     if (employeeId === null) {
+      // Not linked to an employee record: no batches (an empty, valid
+      // result, not an error) — but his own Sub Zones may still owe money.
       const { radius_m, require_photo } = await getProofSettings();
-      return res.json({ data: { batches: [], proof: { radius_m, require_photo } } }); // not a collector-linked account — an empty, valid result, not an error
+      const dueCustomers = await collectorMoney.loadDueSubZoneCustomers(req.user.id, []);
+      return res.json({ data: { batches: [], proof: { radius_m, require_photo }, due_customers: dueCustomers, exchange_rate: await collectorMoney.currentRatePublic() } });
     }
     const result = await pool.query(
       `SELECT
@@ -123,8 +139,14 @@ router.get('/my-assignments', requireRole('collector', 'admin'), async (req, res
     }
     // proof: the company geofence settings the collector app enforces
     // client-side (Serviced disabled outside the radius, photo requirement).
+    const customerIds = [...new Set(result.rows.map((row) => row.customer_id))];
+    const moneyBlocks = await collectorMoney.loadMoneyBlocks(customerIds);
+    for (const b of batches.values()) {
+      for (const c of b.customers) c.money = moneyBlocks.get(c.customer_id) || collectorMoney.emptyMoneyBlock();
+    }
+    const dueCustomers = await collectorMoney.loadDueSubZoneCustomers(req.user.id, customerIds);
     const { radius_m, require_photo } = await getProofSettings();
-    res.json({ data: { batches: Array.from(batches.values()), proof: { radius_m, require_photo } } });
+    res.json({ data: { batches: Array.from(batches.values()), proof: { radius_m, require_photo }, due_customers: dueCustomers, exchange_rate: await collectorMoney.currentRatePublic() } });
   } catch (err) {
     res.status(500).json({ error: { message: 'Failed to load assignments.', code: 'INTERNAL' } });
   }
@@ -220,6 +242,10 @@ async function processOneAction(action, user, employeeId) {
   const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   if (!action_uuid || !UUID_RE.test(action_uuid)) {
     return { action_uuid: action_uuid || null, outcome: 'rejected_invalid_state', retryable: false, message: 'action_uuid must be a valid UUID.' };
+  }
+  // Collector money chain, phase 1: an offline-captured field payment.
+  if (action.action_type === 'payment.record') {
+    return processPaymentAction(action, user, employeeId, action_uuid);
   }
   if (action.action_type !== 'batch_customer.status_change') {
     return { action_uuid, outcome: 'rejected_invalid_state', retryable: false, message: `Unsupported action_type "${action.action_type}".` };
@@ -330,6 +356,33 @@ async function processOneAction(action, user, employeeId) {
     return { action_uuid, outcome: 'technical_error', retryable: true, message: 'A technical error occurred; this action may be retried.' };
   } finally {
     client.release();
+  }
+}
+
+// Replay of one 'payment.record' action. Same per-action outcome vocabulary
+// as status changes: accepted / already_applied (the payment row's own
+// UNIQUE (cashier_id, client_action_uuid) — a replay can never record a
+// second payment, also under true concurrency) / rejected_invalid_state
+// with a machine `code` (NOT_YOUR_CUSTOMER, OVERPAYMENT, ALREADY_PAID,
+// VALIDATION, NO_EXCHANGE_RATE, DUPLICATE_REFERENCE, ...) — terminal, never
+// retried — and technical_error (retryable: nothing was recorded; also used
+// for RATE_LIMITED so a long offline backlog is delivered later, not lost).
+async function processPaymentAction(action, user, employeeId, action_uuid) {
+  const v = collectorMoney.validatePaymentInput(action);
+  if (v.error) {
+    return { action_uuid, outcome: 'rejected_invalid_state', retryable: false, code: 'VALIDATION', message: v.error };
+  }
+  try {
+    const out = await collectorMoney.recordCollectorPayment({ user, employeeId, input: v.value, source: 'replay' });
+    if (out.kind === 'ok') return { action_uuid, outcome: 'accepted', retryable: false, data: out.receipt };
+    if (out.kind === 'already_applied') return { action_uuid, outcome: 'already_applied', retryable: false, data: out.receipt };
+    if (out.kind === 'rate_limited') {
+      return { action_uuid, outcome: 'technical_error', retryable: true, code: 'RATE_LIMITED', message: 'Too many payment attempts in the last hour; this payment will be sent again later.' };
+    }
+    return { action_uuid, outcome: 'rejected_invalid_state', retryable: false, code: out.code, message: out.message };
+  } catch (err) {
+    logger.error('collection_sync_payment_technical_failure', { action_uuid, message: err && err.message });
+    return { action_uuid, outcome: 'technical_error', retryable: true, message: 'A technical error occurred; this action may be retried.' };
   }
 }
 
