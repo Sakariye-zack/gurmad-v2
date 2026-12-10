@@ -3,6 +3,10 @@ import { useNavigate } from 'react-router-dom';
 import { RefreshCw, MapPin } from 'lucide-react';
 import { PageHeader, Button, StatusBadge, LoadingState, EmptyState, ErrorState } from '../../components/ui/index.js';
 import { useAssignments } from '../hooks/useAssignments.js';
+import { useSyncQueueContext } from '../SyncQueueContext.jsx';
+import { useMyCollections, paidCustomerIds } from '../hooks/useMyCollections.js';
+import { fmtPair } from '../lib/money.js';
+import '../collectorMoney.css';
 import { useI18n } from '../../i18n/I18nContext.jsx';
 import NextHouseCard from './NextHouseCard.jsx';
 
@@ -15,6 +19,9 @@ export default function AssignmentsScreen() {
   const { data, fetchedAt, loading, error, isOffline, refresh } = useAssignments();
   const navigate = useNavigate();
   const { t } = useI18n();
+  const { entries } = useSyncQueueContext();
+  const { data: collections } = useMyCollections();
+  const paid = paidCustomerIds(collections, entries);
 
   if (loading && !data) return <LoadingState label={t('collector.loadingAssignments')} />;
   if (error?.type === 'network' && !data?.batches?.length) {
@@ -50,7 +57,7 @@ export default function AssignmentsScreen() {
 
       <NextHouseCard batches={batches} />
 
-      {batches.length === 0 ? (
+      {batches.length === 0 && !(data?.due_customers || []).length ? (
         <EmptyState title={t('collector.noAssignments')} subtitle={t('collector.noAssignmentsHint')} />
       ) : (
         batches.map((b) => (
@@ -85,13 +92,50 @@ export default function AssignmentsScreen() {
                   </div>
                 </div>
                 </div>
-                <StatusBadge status={c.status} />
+                <span style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '4px' }}>
+                  <StatusBadge status={c.status} />
+                  <MoneyChips money={c.money} paid={paid.has(c.customer_id)} t={t} />
+                </span>
               </button>
             ))}
           </div>
         ))
       )}
+
+      {(data?.due_customers || []).length > 0 && (
+        <section aria-labelledby="cm-due-list" style={{ marginBottom: '20px' }}>
+          <h3 id="cm-due-list" style={{ fontSize: '12px', fontWeight: 800, color: 'var(--text-muted)', textTransform: 'uppercase', margin: '0 0 4px' }}>
+            {t('cm.due.listTitle')}
+          </h3>
+          <div className="cm-muted" style={{ marginBottom: '8px', fontSize: '12px' }}>{t('cm.due.listHint')}</div>
+          {data.due_customers.map((c) => (
+            <button key={c.customer_id} type="button" className="cm-list-btn" onClick={() => navigate(`/collector/customer/due/${c.customer_id}`)}>
+              <span style={{ minWidth: 0 }}>
+                <span style={{ display: 'block', fontWeight: 700, fontSize: '15px' }}>{c.business_name || c.name}</span>
+                <span style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '12px', color: 'var(--text-muted)', marginTop: '2px' }}>
+                  <MapPin size={12} aria-hidden="true" /> {c.address_line || t('collector.noAddress')}
+                </span>
+              </span>
+              <MoneyChips money={c.money} paid={paid.has(c.customer_id)} t={t} />
+            </button>
+          ))}
+        </section>
+      )}
     </div>
+  );
+}
+
+// Amount-due chip (per currency) and a "Paid" marker once a payment was
+// taken today (recorded or queued).
+function MoneyChips({ money, paid, t }) {
+  const due = money?.customer_total_due;
+  const hasDue = due && (Number(due.USD) > 0.004 || Number(due.SLSH) > 0.004);
+  if (!hasDue && !paid) return null;
+  return (
+    <span style={{ display: 'flex', gap: '4px', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+      {paid && <span className="cm-chip cm-chip--paid">{t('cm.paid')}</span>}
+      {hasDue && <span className="cm-chip cm-chip--due" aria-label={t('cm.dueAria', undefined, { amt: fmtPair(due, '') })}>{fmtPair(due, '')}</span>}
+    </span>
   );
 }
 

@@ -3,7 +3,7 @@
 // POST /api/v2/collection-sync/replay endpoint exactly as-is — no second
 // sync engine, no duplicated status-transition logic (that lives entirely
 // server-side in applyBatchCustomerStatusChange, untouched).
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiClient } from '../../lib/apiClient.js';
 import {
   addQueueEntry, getAllQueueEntries, removeQueueEntry, updateQueueEntryOutcome, updateQueueEntryFields, clearOrphanedEntries,
@@ -33,6 +33,9 @@ export function useSyncQueue({ onRequiresReauth, onStaleOrInvalid } = {}) {
   const [entries, setEntries] = useState([]);
   const [orphanedCount, setOrphanedCount] = useState(0);
   const [syncing, setSyncing] = useState(false);
+  // The latest trySync, for callbacks declared above it (captureAction,
+  // queuePayment) — avoids calling a stale first-render closure.
+  const trySyncRef = useRef(null);
 
   const reloadFromStore = useCallback(async () => {
     const { entries: e, orphanedCount: o } = await getAllQueueEntries();
@@ -80,9 +83,31 @@ export function useSyncQueue({ onRequiresReauth, onStaleOrInvalid } = {}) {
     };
     await addQueueEntry(entry);
     await reloadFromStore();
-    if (navigator.onLine) trySync();
+    if (navigator.onLine) trySyncRef.current?.();
     return action_uuid;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reloadFromStore]);
+
+  // Collector money (phase 1): queue one field payment ('payment.record')
+  // in the same encrypted queue, with the action_uuid the screen already
+  // used for its online attempt (if any) — the server's UNIQUE
+  // (cashier_id, client_action_uuid) makes a replay of an action that did
+  // reach the server return the original payment, never a second one.
+  // payment: { action_uuid, captured_at, invoice_id|null, debt_id|null,
+  //   amount, currency, method, reference_code, customer_id, customer_name,
+  //   target_label }
+  const queuePayment = useCallback(async (payment) => {
+    const entry = {
+      ...payment,
+      action_type: 'payment.record',
+      sync_state: 'captured',
+      last_outcome: null,
+      last_code: null,
+      receipt: null,
+    };
+    await addQueueEntry(entry);
+    await reloadFromStore();
+    if (navigator.onLine) trySyncRef.current?.();
+    return entry.action_uuid;
   }, [reloadFromStore]);
 
   // Decode a base64 string back into a Blob for the multipart upload —
@@ -130,7 +155,17 @@ export function useSyncQueue({ onRequiresReauth, onStaleOrInvalid } = {}) {
     if (toSend.length === 0) return;
     setSyncing(true);
     try {
-      const actions = toSend.map((e) => ({
+      const actions = toSend.map((e) => (e.action_type === 'payment.record' ? {
+        action_uuid: e.action_uuid,
+        action_type: e.action_type,
+        invoice_id: e.invoice_id ?? null,
+        debt_id: e.debt_id ?? null,
+        amount: e.amount,
+        currency: e.currency,
+        method: e.method,
+        reference_code: e.reference_code ?? null,
+        captured_at: e.captured_at,
+      } : {
         action_uuid: e.action_uuid,
         action_type: e.action_type,
         batch_id: e.batch_id,
@@ -146,6 +181,21 @@ export function useSyncQueue({ onRequiresReauth, onStaleOrInvalid } = {}) {
       }));
       const res = await apiClient.post('/v2/collection-sync/replay', { actions });
       for (const result of res.results) {
+        const sent = toSend.find((e) => e.action_uuid === result.action_uuid);
+        if (sent && sent.action_type === 'payment.record') {
+          // A payment's terminal outcome keeps the server's receipt (accepted /
+          // already applied) or its rejection code; it never triggers the
+          // visit-list navigation below. technical_error (incl. RATE_LIMITED)
+          // stays queued for the next sync.
+          if (TERMINAL_OUTCOMES.has(result.outcome)) {
+            await updateQueueEntryFields(result.action_uuid, {
+              sync_state: 'synced_terminal', last_outcome: result.outcome, last_code: result.code || null, receipt: result.data || null,
+            });
+          } else if (result.outcome === 'technical_error') {
+            await updateQueueEntryFields(result.action_uuid, { sync_state: 'captured', last_outcome: 'technical_error', last_code: result.code || null });
+          }
+          continue;
+        }
         if (TERMINAL_OUTCOMES.has(result.outcome)) {
           await updateQueueEntryOutcome(result.action_uuid, 'synced_terminal', localOutcome(result));
           if (result.outcome === 'rejected_stale' || result.outcome === 'rejected_invalid_state') {
@@ -192,6 +242,15 @@ export function useSyncQueue({ onRequiresReauth, onStaleOrInvalid } = {}) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [syncing, onRequiresReauth, onStaleOrInvalid, reloadFromStore]);
 
+  useEffect(() => { trySyncRef.current = trySync; }, [trySync]);
+
+  // Trigger once when the app opens online, so a payment queued in an
+  // earlier session (app closed while offline) is not left waiting for the
+  // next connectivity change.
+  useEffect(() => {
+    if (navigator.onLine) trySyncRef.current?.();
+  }, []);
+
   // Trigger on network restoration — no polling.
   useEffect(() => {
     const onOnline = () => trySync();
@@ -212,5 +271,5 @@ export function useSyncQueue({ onRequiresReauth, onStaleOrInvalid } = {}) {
 
   const activeCount = entries.filter((e) => e.sync_state !== 'synced_terminal' || !TERMINAL_OUTCOMES.has(e.last_outcome)).length;
 
-  return { entries, orphanedCount, syncing, activeCount, captureAction, trySync, dismissTerminalEntry, dismissOrphaned, reloadFromStore };
+  return { entries, orphanedCount, syncing, activeCount, captureAction, queuePayment, trySync, dismissTerminalEntry, dismissOrphaned, reloadFromStore };
 }

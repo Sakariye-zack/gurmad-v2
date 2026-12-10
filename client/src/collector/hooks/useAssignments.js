@@ -7,6 +7,20 @@ import { apiClient } from '../../lib/apiClient.js';
 import { getCachedAssignments, setCachedAssignments } from '../lib/collectorStore.js';
 import { hasKey } from '../lib/collectorCrypto.js';
 
+// Re-fetch the assignments (incl. the money blocks) into the encrypted cache
+// after a payment, so amounts due on every screen reflect it. Best-effort:
+// offline or failing, the cache simply stays as it was.
+export async function refreshAssignmentsCache() {
+  if (!navigator.onLine || !hasKey()) return null;
+  try {
+    const res = await apiClient.get('/v2/collection-sync/my-assignments');
+    await setCachedAssignments(res.data);
+    return res.data;
+  } catch {
+    return null;
+  }
+}
+
 export function useAssignments() {
   const [data, setData] = useState(null); // { batches: [...] }
   const [fetchedAt, setFetchedAt] = useState(null);

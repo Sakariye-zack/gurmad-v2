@@ -118,6 +118,7 @@ const CollectorAssignmentsScreen = lazy(() => import('../collector/screens/Assig
 const CollectorCustomerDetailScreen = lazy(() => import('../collector/screens/CustomerDetailScreen.jsx'));
 const CollectorCollectionActionScreen = lazy(() => import('../collector/screens/CollectionActionScreen.jsx'));
 const CollectorSyncCenterScreen = lazy(() => import('../collector/screens/SyncCenterScreen.jsx'));
+const CollectorReceiptScreen = lazy(() => import('../collector/screens/ReceiptScreen.jsx'));
 // Note: NotificationsListPage is already imported above (desktop
 // /notifications route) — reused as-is here too (Phase 10), plain
 // content with no desktop-shell dependency, already self-scoped to the
@@ -264,6 +265,8 @@ export const router = createBrowserRouter([
           { path: 'customer/:batchId/:customerId', element: <CollectorCustomerDetailScreen /> },
           { path: 'action/:batchId/:customerId', element: <CollectorCollectionActionScreen /> },
           { path: 'sync', element: <CollectorSyncCenterScreen /> },
+          { path: 'receipt/local/:uuid', element: <CollectorReceiptScreen /> },
+          { path: 'receipt/:paymentId', element: <CollectorReceiptScreen /> },
           { path: 'account', element: <CollectorAccountScreen /> },
           { path: 'notifications', element: <NotificationsListPage /> },
         ],

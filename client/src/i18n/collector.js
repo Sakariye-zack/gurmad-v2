@@ -58,7 +58,7 @@ export const COLLECTOR = {
   'collector.reauth.body': { en: 'Your queued visits are safe and will sync automatically once you sign in.', so: 'Booqashooyinkaaga la kaydiyay waa ammaan, si toos ah ayaa loo diri doonaa marka aad gasho.' },
 
   'collector.sync.title': { en: 'Sync Center', so: 'Xarunta Isku-xidhka' },
-  'collector.sync.subtitle': { en: 'Your queued visits', so: 'Booqashooyinkaaga la kaydiyay' },
+  'collector.sync.subtitle': { en: 'Your queued visits and payments', so: 'Booqashooyinkaaga iyo lacag-bixinnada la kaydiyay' },
   'collector.sync.syncing': { en: 'Syncing…', so: 'Waa la dirayaa…' },
   'collector.sync.syncNow': { en: 'Sync now', so: 'Hadda dir' },
   'collector.sync.caughtUp': { en: 'All caught up', so: 'Wax walba waa la diray' },

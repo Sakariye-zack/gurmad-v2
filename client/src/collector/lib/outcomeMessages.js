@@ -17,3 +17,33 @@ const MESSAGES = {
 export function outcomeMessage(outcomeOrState) {
   return MESSAGES[outcomeOrState] || { key: 'collector.outcome.queued', text: 'Queued — not yet synced', tone: 'info' };
 }
+
+// Collector money (phase 1): the same single translation layer for queued
+// PAYMENT actions. A rejected payment says why (from the server's machine
+// code, never its text) and that it was NOT recorded.
+const PAYMENT_MESSAGES = {
+  accepted: { key: 'cm.outcome.recorded', text: 'Payment recorded', tone: 'success' },
+  already_applied: { key: 'cm.outcome.recorded', text: 'Payment recorded', tone: 'success' },
+  technical_error: { key: 'cm.outcome.retry', text: 'Payment not sent yet — will retry automatically', tone: 'info' },
+  captured: { key: 'cm.outcome.queued', text: 'Queued — will sync', tone: 'info' },
+};
+const PAYMENT_REJECT_KEYS = {
+  NOT_YOUR_CUSTOMER: 'cm.rejected.notYours',
+  OVERPAYMENT: 'cm.rejected.overpayment',
+  ALREADY_PAID: 'cm.rejected.alreadyPaid',
+  DUPLICATE_REFERENCE: 'cm.rejected.duplicateRef',
+  NO_EXCHANGE_RATE: 'cm.rejected.noRate',
+  INVOICE_VOIDED: 'cm.rejected.voided',
+  WRITTEN_OFF: 'cm.rejected.writtenOff',
+};
+
+export function paymentOutcomeMessage(entry) {
+  const o = entry.last_outcome || entry.sync_state;
+  if (o === 'rejected_invalid_state' || o === 'rejected_stale') {
+    return { key: PAYMENT_REJECT_KEYS[entry.last_code] || 'cm.rejected.generic', text: 'Payment NOT recorded', tone: 'danger' };
+  }
+  if (o === 'technical_error' && entry.last_code === 'RATE_LIMITED') {
+    return { key: 'cm.outcome.rateLimited', text: 'Too many payments this hour — will send later', tone: 'warning' };
+  }
+  return PAYMENT_MESSAGES[o] || PAYMENT_MESSAGES.captured;
+}
