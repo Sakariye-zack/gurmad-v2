@@ -12,6 +12,7 @@ import { apiClient } from '../lib/apiClient.js';
 import { useCompanyName } from '../hooks/useSettings.js';
 import { useI18n } from '../i18n/I18nContext.jsx';
 import LanguageToggle from '../components/LanguageToggle.jsx';
+import UnsyncedPaymentsDialog, { useLogoutGuard } from './screens/UnsyncedPaymentsDialog.jsx';
 
 // Live truck location (Map → live trucks). Every 30 s while this shell is
 // mounted (the collector is logged in and the app is open — the shell wraps
@@ -96,8 +97,12 @@ export default function CollectorShell() {
   // that file as the sole place this orchestration lives; kept the exact
   // same steps and ordering so the two never drift into different logout
   // behavior for the same shell.
+  const guard = useLogoutGuard();
   const doLogout = async () => {
     setLoggingOut(true);
+    // Payments the server has not acknowledged block the logout (never
+    // purged — security review P1-2): sync first, else explain and stop.
+    if (!(await guard.check())) { setLoggingOut(false); setConfirmOpen(false); return; }
     try {
       await purgeAllLocalData();
     } catch {
@@ -147,6 +152,11 @@ export default function CollectorShell() {
         confirmLabel={t('collector.logout')}
         danger
         isLoading={loggingOut}
+      />
+      <UnsyncedPaymentsDialog
+        blocked={guard.blocked}
+        onClose={() => guard.setBlocked(null)}
+        onRecheck={async () => { if (await guard.check()) guard.setBlocked(null); }}
       />
 
       <main style={{ flex: 1, padding: '16px', paddingBottom: '84px', maxWidth: '520px', margin: '0 auto', width: '100%' }}>

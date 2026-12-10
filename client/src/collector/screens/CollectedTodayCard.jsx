@@ -84,6 +84,16 @@ export default function CollectedTodayCard() {
                   <div className="v">{fmtPair(hand.electronic, zero)}</div>
                 </div>
               </div>
+              {hand.electronic_unconfirmed?.count > 0 && (
+                <div className="cm-muted" style={{ fontSize: 12, marginTop: 6, color: 'var(--warning)', fontWeight: 700 }}>
+                  {t('cm.hand.unconfirmed', undefined, { n: hand.electronic_unconfirmed.count, amt: fmtPair(hand.electronic_unconfirmed, zero) })}
+                </div>
+              )}
+              {hand.unapplied?.count > 0 && (
+                <div className="cm-banner cm-banner--warning" style={{ marginTop: 8, marginBottom: 0 }}>
+                  {t('cm.hand.unapplied', undefined, { n: hand.unapplied.count, amt: fmtPair(hand.unapplied.by_currency, zero) })}
+                </div>
+              )}
               <div className="cm-muted" style={{ fontSize: 12, marginTop: 6 }}>{t('cm.hand.hint')}</div>
             </div>
           )}

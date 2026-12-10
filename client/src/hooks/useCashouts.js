@@ -27,6 +27,18 @@ export function useUncoveredPayments() {
 export function useCollectorHoldings() {
   return useQuery({ queryKey: ['v2', 'cashouts', 'collectors-holding'], queryFn: () => apiClient.get('/v2/cashouts/collectors-holding') });
 }
+// Offline field collections the server could not apply (money a collector
+// still holds) and their resolution (admin / cashier in scope, note required).
+export function useCollectorUnapplied(status = 'open') {
+  return useQuery({ queryKey: ['v2', 'cashouts', 'collector-unapplied', status], queryFn: () => apiClient.get(`/v2/cashouts/collector-unapplied?status=${status}`) });
+}
+export function useResolveUnapplied() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, note }) => apiClient.put(`/v2/cashouts/collector-unapplied/${id}/resolve`, { note }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['v2', 'cashouts'] }),
+  });
+}
 export function useDepositAccounts(all = false) {
   return useQuery({ queryKey: ['v2', 'cashouts', 'deposit-accounts', all], queryFn: () => apiClient.get(`/v2/cashouts/deposit-accounts${all ? '?all=1' : ''}`) });
 }

@@ -61,9 +61,12 @@ export default function ReceiptScreen() {
     return <ErrorState message={t('cm.receipt.notFound')} onRetry={() => navigate('/collector')} />;
   }
 
+  // P2-5: only a server receipt (with its R-number) is a receipt. A queued
+  // entry is "NOT YET RECORDED" and can never be shared.
   const queued = !receipt.receipt_number;
   const msg = entry && queued ? paymentOutcomeMessage(entry) : null;
   const rejected = msg?.tone === 'danger';
+  const canShare = !queued && receipt.status !== 'reversed';
   const text = receiptText({ ...receipt, target: receipt.target }, t);
   const tl = receipt.target_label || targetLabel(receipt.target, t);
 
@@ -91,9 +94,15 @@ export default function ReceiptScreen() {
       </button>
 
       {rejected ? (
-        <div className="cm-banner cm-banner--danger" role="alert"><AlertTriangle size={16} aria-hidden="true" /> {t(msg.key, msg.text)}</div>
+        <div className="cm-banner cm-banner--danger" role="alert">
+          <AlertTriangle size={16} aria-hidden="true" />
+          <span>{t(msg.key, msg.text)}{entry?.unapplied && <><br />{t('cm.unapplied.reported')}</>}</span>
+        </div>
       ) : queued ? (
-        <div className="cm-banner cm-banner--info" role="status"><Clock size={16} aria-hidden="true" /> {t(msg?.key || 'cm.outcome.queued', msg?.text)}</div>
+        <div className="cm-banner cm-banner--warning" role="status">
+          <Clock size={16} aria-hidden="true" />
+          <span><strong>{t('cm.receipt.notYetRecorded')}</strong><br />{t(msg?.key || 'cm.outcome.queued', msg?.text)}</span>
+        </div>
       ) : (
         <div className="cm-banner cm-banner--success" role="status"><CheckCircle2 size={16} aria-hidden="true" /> {receipt.status === 'reversed' ? t('cm.receipt.reversed') : t('cm.outcome.recorded')}</div>
       )}
@@ -101,7 +110,7 @@ export default function ReceiptScreen() {
       <article className="cm-receipt" aria-label={t('cm.receipt.title')}>
         <header className="cm-receipt-head">
           {receipt.company_name && <div style={{ fontWeight: 800, fontSize: 15 }}>{receipt.company_name}</div>}
-          <div className="cm-muted">{t('cm.receipt.title')}</div>
+          <div className="cm-muted">{queued ? t('cm.receipt.notYetRecorded') : t('cm.receipt.title')}</div>
           <div className="cm-receipt-num">{receipt.receipt_number || t('cm.receipt.pendingNumber')}</div>
         </header>
         <div className="cm-receipt-amount">{fmtAmount(receipt.amount, receipt.currency)}</div>
@@ -116,7 +125,7 @@ export default function ReceiptScreen() {
         </div>
       </article>
 
-      {!rejected && (
+      {canShare && (
         <div style={{ display: 'grid', gap: 10 }}>
           <Button icon={Share2} onClick={share} style={{ minHeight: 52, fontSize: 15 }}>{t('cm.receipt.share')}</Button>
           <div className="cm-grid2">

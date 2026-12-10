@@ -6,9 +6,50 @@
 
 let memoryKey = null; // CryptoKey | null
 let memoryKeyUsername = null; // the username the current key was derived for — identity guard for rotation
+let memoryKeyUserId = null; // the user id of the current session (owner tag of queued payments)
+// Collector money (security review P1-2): per-user RECOVERY key from
+// GET /collection-sync/queue-key, memory only. Payment entries are also
+// encrypted with it, so they survive a fresh sign-in by the SAME user (the
+// session key above changes at every login) and stay unreadable to anyone
+// else on the device.
+let recoveryKey = null;
+let recoveryKeyUserId = null;
 
 export function hasKey() {
   return memoryKey !== null;
+}
+
+function decodeUserIdFromToken(token) {
+  try {
+    const payload = JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
+    return Number.isInteger(payload.id) ? payload.id : null;
+  } catch {
+    return null;
+  }
+}
+
+export function currentKeyOwnerId() {
+  return memoryKeyUserId;
+}
+
+export async function setRecoveryKey(base64, userId) {
+  const raw = Uint8Array.from(atob(base64), (ch) => ch.charCodeAt(0));
+  recoveryKey = await crypto.subtle.importKey('raw', raw, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+  recoveryKeyUserId = userId;
+}
+
+export function hasRecoveryKey() {
+  return recoveryKey !== null && recoveryKeyUserId !== null && recoveryKeyUserId === memoryKeyUserId;
+}
+
+export async function encryptRecovery(plainObject) {
+  if (!hasRecoveryKey()) return null;
+  return encryptWithKey(recoveryKey, plainObject);
+}
+
+export async function decryptRecovery(blob) {
+  if (!blob || !hasRecoveryKey()) return null;
+  return decryptWithKey(recoveryKey, blob);
 }
 
 function decodeUsernameFromToken(token) {
@@ -37,6 +78,7 @@ export async function deriveKeyFromToken(token) {
     ['encrypt', 'decrypt']
   );
   memoryKeyUsername = decodeUsernameFromToken(token);
+  memoryKeyUserId = decodeUserIdFromToken(token);
   return memoryKey;
 }
 
@@ -79,12 +121,17 @@ export async function deriveKeyForReauth(token, reencryptCallback) {
 
   memoryKey = newKey;
   memoryKeyUsername = newUsername;
+  memoryKeyUserId = decodeUserIdFromToken(token);
+  if (!sameCollector) { recoveryKey = null; recoveryKeyUserId = null; }
   return newKey;
 }
 
 export function discardKey() {
   memoryKey = null;
   memoryKeyUsername = null;
+  memoryKeyUserId = null;
+  recoveryKey = null;
+  recoveryKeyUserId = null;
 }
 
 async function encryptWithKey(key, plainObject) {

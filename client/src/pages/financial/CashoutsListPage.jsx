@@ -1,10 +1,10 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Wallet2, Plus, FileCheck2, Search, Clock, AlertTriangle, Landmark, Banknote, Hourglass, HandCoins } from 'lucide-react';
-import { PageHeader, Button, LoadingState, ErrorState } from '../../components/ui/index.js';
+import { PageHeader, Button, LoadingState, ErrorState, Modal, useToast } from '../../components/ui/index.js';
 import RoleGate from '../../components/RoleGate.jsx';
 import { useAuth } from '../../auth/AuthContext.jsx';
-import { useCashouts, useCashoutSummary, useUncoveredPayments, useCashiers, useCollectorHoldings } from '../../hooks/useCashouts.js';
+import { useCashouts, useCashoutSummary, useUncoveredPayments, useCashiers, useCollectorHoldings, useCollectorUnapplied, useResolveUnapplied } from '../../hooks/useCashouts.js';
 import { useZonesList } from '../../hooks/useCustomers.js';
 import { useI18n } from '../../i18n/I18nContext.jsx';
 import { fmtDate, fmtDateTime } from './financeUtils.js';
@@ -30,6 +30,7 @@ export default function CashoutsListPage() {
   const summary = useCashoutSummary();
   const uncovered = useUncoveredPayments();
   const holdings = useCollectorHoldings();
+  const unapplied = useCollectorUnapplied('open');
   const { data: zonesData } = useZonesList();
   const cashiersQ = useCashiers();
   const cashouts = data?.data || [];
@@ -83,6 +84,7 @@ export default function CashoutsListPage() {
       })} />
 
       <CollectorHoldingsPanel query={holdings} />
+      <UnappliedPanel query={unapplied} canResolve={role === 'admin'} />
 
       <div className="co-filters">
         <label className="co-search">
@@ -258,6 +260,8 @@ function CollectorHoldingsPanel({ query }) {
               <div>
                 <div className="co-unc-amt">{fmtPair(r.amounts)}</div>
                 <div className="co-unc-meta">{t('co2.hold.split', undefined, { cash: fmtPair(r.cash), electronic: fmtPair(r.electronic) })}</div>
+                {r.electronic_unconfirmed?.count > 0 && <div className="co-unc-meta co-old">{t('co2.hold.unconfirmed', undefined, { n: r.electronic_unconfirmed.count, amt: fmtPair(r.electronic_unconfirmed) })}</div>}
+                {r.unapplied?.count > 0 && <div className="co-unc-meta co-old">{t('co2.hold.unapplied', undefined, { n: r.unapplied.count, amt: fmtPair(r.unapplied.amounts) })}</div>}
               </div>
               <div className="co-unc-cnt">
                 <div className="co-unc-meta">{t('co2.unc.payments', undefined, { n: r.payment_count })}</div>
@@ -268,6 +272,66 @@ function CollectorHoldingsPanel({ query }) {
           );
         })}
       </div>
+    </div>
+  );
+}
+
+// Offline field collections the server could not apply: the collector still
+// holds that money. Admin resolves each with a note (cashiers in scope use
+// the same endpoint; their screen arrives with phase 2).
+function UnappliedPanel({ query, canResolve }) {
+  const { t } = useI18n();
+  const toast = useToast();
+  const resolve = useResolveUnapplied();
+  const [open, setOpen] = useState(null); // row being resolved
+  const [note, setNote] = useState('');
+  const rows = query.data?.data || [];
+  if (query.isLoading || query.error || rows.length === 0) return null;
+  const submit = async () => {
+    try {
+      await resolve.mutateAsync({ id: open.id, note: note.trim() });
+      toast.success(t('co2.ua.resolved'));
+      setOpen(null); setNote('');
+    } catch (err) {
+      toast.error(err.message);
+    }
+  };
+  return (
+    <div className="co-card co-unc" aria-labelledby="co-ua-title">
+      <div className="co-card-head">
+        <h3 id="co-ua-title"><AlertTriangle size={16} color="var(--danger)" aria-hidden="true" /> {t('co2.ua.title')}</h3>
+        <span className="co-note">{t('co2.ua.hint')}</span>
+      </div>
+      <div className="co-unc-list">
+        {rows.map((r) => (
+          <div key={r.id} className="co-unc-row">
+            <Person name={r.collector_name} id={r.collector_user_id} sub={r.customer_name ? `${r.customer_name} · ${r.customer_number || ''}` : t('co2.ua.unknownCustomer')} />
+            <div>
+              <div className="co-unc-amt">{fmtMoney(r.amount, r.currency)}</div>
+              <div className="co-unc-meta">{r.method}{r.reference_code ? ` · ${r.reference_code}` : ''}</div>
+            </div>
+            <div className="co-unc-cnt">
+              <div className="co-unc-meta co-old">{r.reject_code}</div>
+              <div className="co-unc-meta">{fmtDateTime(r.captured_at || r.created_at)}</div>
+            </div>
+            <div>{canResolve && <Button variant="secondary" onClick={() => { setOpen(r); setNote(''); }}>{t('co2.ua.resolve')}</Button>}</div>
+          </div>
+        ))}
+      </div>
+      <Modal
+        open={!!open}
+        onClose={() => setOpen(null)}
+        title={t('co2.ua.resolveTitle')}
+        footer={(<>
+          <Button variant="secondary" onClick={() => setOpen(null)}>{t('common.cancel')}</Button>
+          <Button onClick={submit} disabled={resolve.isPending || note.trim().length < 5}>{t('co2.ua.resolve')}</Button>
+        </>)}
+      >
+        {open && <p style={{ marginTop: 0 }}>{open.collector_name} · {fmtMoney(open.amount, open.currency)} · {open.reject_code}</p>}
+        <label htmlFor="co-ua-note" style={{ fontWeight: 700, fontSize: 13 }}>{t('co2.ua.note')}</label>
+        <textarea id="co-ua-note" className="co-input" rows={3} maxLength={500} value={note} onChange={(e) => setNote(e.target.value)}
+          style={{ width: '100%', marginTop: 6 }} placeholder={t('co2.ua.notePlaceholder')} />
+      </Modal>
     </div>
   );
 }

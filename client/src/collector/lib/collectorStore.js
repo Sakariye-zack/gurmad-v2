@@ -4,7 +4,60 @@
 // response. Every stored value is encrypted (collectorCrypto.js) before
 // being written; nothing here ever persists plaintext protected data.
 
-import { encryptValue, decryptValue } from './collectorCrypto.js';
+import { encryptValue, decryptValue, encryptRecovery, decryptRecovery, hasRecoveryKey } from './collectorCrypto.js';
+
+// Collector money (security review P1-2). Each queue row also carries a
+// small PLAINTEXT `meta` { kind: 'payment' | 'visit', owner: <user id>,
+// settled } — no amounts, no customer data — so a payment the server has not
+// yet acknowledged is NEVER deleted, even when its encrypted body cannot be
+// read (another user's session key): purge, orphan clean-up and dismissal
+// all keep unsettled payment rows. Payment rows also carry `recovery`: the
+// body encrypted with the user's server-derived recovery key, which lets
+// the SAME user read them again after a fresh sign-in.
+// A payment is settled once the server answered for it: recorded
+// (accepted / already applied) or rejected AND kept server side
+// (`unapplied` acknowledgement).
+export function isSettledPayment(e) {
+  if (!e || e.action_type !== 'payment.record') return true;
+  if (e.sync_state !== 'synced_terminal') return false;
+  if (e.last_outcome === 'accepted' || e.last_outcome === 'already_applied') return true;
+  return !!e.unapplied;
+}
+function metaFor(plain) {
+  const payment = plain.action_type === 'payment.record';
+  return { kind: payment ? 'payment' : 'visit', owner: plain.owner_id ?? null, settled: payment ? isSettledPayment(plain) : true };
+}
+const keepsRow = (row) => row.meta && row.meta.kind === 'payment' && !row.meta.settled;
+
+async function rowFor(plain, previous) {
+  const meta = metaFor(plain);
+  let recovery = previous ? previous.recovery || null : null;
+  if (meta.kind === 'payment' && hasRecoveryKey()) recovery = await encryptRecovery(plain);
+  return { action_uuid: plain.action_uuid, encrypted: await encryptValue(plain), meta, recovery };
+}
+async function readRow(action_uuid) {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(QUEUE_STORE, 'readonly');
+    const req = tx.objectStore(QUEUE_STORE).get(action_uuid);
+    req.onsuccess = () => resolve(req.result || null);
+    req.onerror = () => reject(req.error);
+  });
+}
+async function readAllRows() {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(QUEUE_STORE, 'readonly');
+    const req = tx.objectStore(QUEUE_STORE).getAll();
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+// All crypto happens BEFORE the write transaction opens (an IndexedDB
+// transaction must not wait on other async work).
+async function putRow(row) {
+  return withStore(QUEUE_STORE, 'readwrite', (store) => { store.put(row); });
+}
 
 const DB_NAME = 'gurmad-collector-mobile';
 const DB_VERSION = 1;
@@ -43,106 +96,95 @@ async function withStore(storeName, mode, fn) {
 
 // entry: { action_uuid, action_type, captured_at, batch_id, customer_id,
 //          task_id, status, reason, note, lat, lng, photo_blob_ref,
-//          sync_state, last_outcome }
+//          sync_state, last_outcome } — or a 'payment.record' entry (see
+//          useSyncQueue queuePayment).
 export async function addQueueEntry(entry) {
-  const encrypted = await encryptValue(entry);
-  return withStore(QUEUE_STORE, 'readwrite', (store) => {
-    store.put({ action_uuid: entry.action_uuid, encrypted });
-  });
+  await putRow(await rowFor(entry, null));
+}
+
+async function patchEntry(action_uuid, mutate) {
+  const row = await readRow(action_uuid);
+  if (!row) return null;
+  const plain = await decryptValue(row.encrypted);
+  if (!plain) return null; // orphaned — nothing to update
+  mutate(plain);
+  await putRow(await rowFor(plain, row));
+  return plain;
 }
 
 export async function updateQueueEntryOutcome(action_uuid, sync_state, last_outcome) {
-  const db = await openDb();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(QUEUE_STORE, 'readwrite');
-    const store = tx.objectStore(QUEUE_STORE);
-    const getReq = store.get(action_uuid);
-    getReq.onsuccess = async () => {
-      const row = getReq.result;
-      if (!row) return resolve(null);
-      const plain = await decryptValue(row.encrypted);
-      if (!plain) return resolve(null); // orphaned — nothing to update
-      plain.sync_state = sync_state;
-      plain.last_outcome = last_outcome;
-      const encrypted = await encryptValue(plain);
-      store.put({ action_uuid, encrypted });
-      resolve(plain);
-    };
-    getReq.onerror = () => reject(getReq.error);
-    tx.oncomplete = () => {};
-  });
+  return patchEntry(action_uuid, (plain) => { plain.sync_state = sync_state; plain.last_outcome = last_outcome; });
 }
 
+// Never removes an unsettled payment (the caller is expected to check too;
+// this is the last line of defence).
 export async function removeQueueEntry(action_uuid) {
-  return withStore(QUEUE_STORE, 'readwrite', (store) => store.delete(action_uuid));
+  const row = await readRow(action_uuid);
+  if (row && keepsRow(row)) return false;
+  await withStore(QUEUE_STORE, 'readwrite', (store) => store.delete(action_uuid));
+  return true;
 }
 
-// Generic field-patch — the same get/decrypt/merge/encrypt/put shape as
-// updateQueueEntryOutcome above, but for arbitrary fields (photo_state,
-// clearing photo_base64 once uploaded) instead of duplicating that logic
-// per new field. Phase 10 Gap Audit follow-up (collector photo capture).
+// Generic field-patch (photo_state, outcome fields, unapplied ack, ...).
 export async function updateQueueEntryFields(action_uuid, patch) {
-  const db = await openDb();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(QUEUE_STORE, 'readwrite');
-    const store = tx.objectStore(QUEUE_STORE);
-    const getReq = store.get(action_uuid);
-    getReq.onsuccess = async () => {
-      const row = getReq.result;
-      if (!row) return resolve(null);
-      const plain = await decryptValue(row.encrypted);
-      if (!plain) return resolve(null);
-      Object.assign(plain, patch);
-      const encrypted = await encryptValue(plain);
-      store.put({ action_uuid, encrypted });
-      resolve(plain);
-    };
-    getReq.onerror = () => reject(getReq.error);
-  });
+  return patchEntry(action_uuid, (plain) => Object.assign(plain, patch));
 }
 
-// Returns { entries: [...decrypted], orphanedCount } — an orphaned row
-// (undecryptable under the current key) is never silently deleted; it is
-// reported so the UI can surface the §9-required recovery prompt.
+// Returns { entries: [...decrypted], orphanedCount, orphanedPayments } — an
+// orphaned row (undecryptable under the current key) is never silently
+// deleted; it is reported so the UI can surface the §9-required recovery
+// prompt. orphanedPayments: unsettled payment rows that cannot be read now
+// ({ owner } each) — they are kept until their owner signs in again.
 export async function getAllQueueEntries() {
-  const db = await openDb();
-  const rows = await new Promise((resolve, reject) => {
-    const tx = db.transaction(QUEUE_STORE, 'readonly');
-    const store = tx.objectStore(QUEUE_STORE);
-    const req = store.getAll();
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
-  });
+  const rows = await readAllRows();
   const entries = [];
+  const orphanedPayments = [];
   let orphanedCount = 0;
   for (const row of rows) {
     const plain = await decryptValue(row.encrypted);
     if (plain) entries.push(plain);
-    else orphanedCount += 1;
+    else {
+      orphanedCount += 1;
+      if (keepsRow(row)) orphanedPayments.push({ owner: row.meta.owner });
+    }
   }
   // Oldest-captured-first, per §11's locked processing order.
   entries.sort((a, b) => new Date(a.captured_at) - new Date(b.captured_at));
-  return { entries, orphanedCount };
+  return { entries, orphanedCount, orphanedPayments };
 }
 
+// Clears undecryptable VISIT rows only; unsettled payment rows are kept.
 export async function clearOrphanedEntries() {
-  const { orphanedCount } = await getAllQueueEntries();
-  if (orphanedCount === 0) return 0;
-  const db = await openDb();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(QUEUE_STORE, 'readwrite');
-    const store = tx.objectStore(QUEUE_STORE);
-    const req = store.getAll();
-    req.onsuccess = async () => {
-      let removed = 0;
-      for (const row of req.result) {
-        const plain = await decryptValue(row.encrypted);
-        if (!plain) { store.delete(row.action_uuid); removed += 1; }
-      }
-      resolve(removed);
-    };
-    req.onerror = () => reject(req.error);
-  });
+  const rows = await readAllRows();
+  const doomed = [];
+  for (const row of rows) {
+    if (keepsRow(row)) continue;
+    if (!(await decryptValue(row.encrypted))) doomed.push(row.action_uuid);
+  }
+  if (doomed.length) await withStore(QUEUE_STORE, 'readwrite', (store) => { for (const k of doomed) store.delete(k); });
+  return doomed.length;
+}
+
+// After the user's recovery key is loaded: (1) payment rows of THIS user
+// that the current session key cannot read are decrypted with the recovery
+// key and re-encrypted under the session key; (2) readable payment rows
+// without a recovery copy get one. Returns the number recovered.
+export async function recoverPaymentRows(ownerId) {
+  if (!hasRecoveryKey()) return 0;
+  const rows = await readAllRows();
+  let recovered = 0;
+  for (const row of rows) {
+    if (!row.meta || row.meta.kind !== 'payment') continue;
+    const plain = await decryptValue(row.encrypted);
+    if (plain) {
+      if (!row.recovery) await putRow(await rowFor(plain, row));
+      continue;
+    }
+    if (row.meta.owner !== ownerId || !row.recovery) continue;
+    const back = await decryptRecovery(row.recovery);
+    if (back) { await putRow(await rowFor(back, row)); recovered += 1; }
+  }
+  return recovered;
 }
 
 // ---------- Assignment cache (single entry) ----------
@@ -187,7 +229,7 @@ export async function reencryptAllRows(decryptWithOld, encryptWithNew) {
     req.onsuccess = async () => {
       for (const row of req.result) {
         const plain = await decryptWithOld(row.encrypted);
-        if (plain) store.put({ action_uuid: row.action_uuid, encrypted: await encryptWithNew(plain) });
+        if (plain) store.put({ ...row, encrypted: await encryptWithNew(plain) });
       }
       resolve();
     };
@@ -211,11 +253,18 @@ export async function reencryptAllRows(decryptWithOld, encryptWithNew) {
 
 // ---------- Purge (logout, §6.8) ----------
 
+// Removes every local row EXCEPT unsettled payment rows (money the server
+// has not acknowledged yet must never vanish — security review P1-2; the
+// logout screens block a user's own logout while he has any, so what stays
+// here is only ever another user's / an unreadable payment).
 export async function purgeAllLocalData() {
+  const rows = await readAllRows();
+  const doomed = rows.filter((r) => !keepsRow(r)).map((r) => r.action_uuid);
   const db = await openDb();
   return new Promise((resolve, reject) => {
     const tx = db.transaction([QUEUE_STORE, CACHE_STORE], 'readwrite');
-    tx.objectStore(QUEUE_STORE).clear();
+    const q = tx.objectStore(QUEUE_STORE);
+    for (const k of doomed) q.delete(k);
     tx.objectStore(CACHE_STORE).clear();
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);

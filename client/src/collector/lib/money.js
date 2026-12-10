@@ -83,6 +83,7 @@ const CODE_KEYS = {
   ZAAD_DECLINED: 'cm.zaad.declined',
   NOT_CONFIGURED: 'cm.zaad.notConfigured',
   ZAAD_NOT_AVAILABLE: 'cm.zaad.notAvailable',
+  PHONE_NOT_REGISTERED: 'cm.zaad.phoneNotRegistered',
 };
 export function errorKey(code) {
   return CODE_KEYS[code] || 'cm.err.generic';
@@ -100,10 +101,12 @@ export function targetLabel(target, t) {
 }
 
 // Plain-text receipt for Web Share / WhatsApp / copy.
+// Only for a server receipt (R-number present) — returns '' otherwise.
 export function receiptText(r, t) {
+  if (!r || !r.receipt_number) return '';
   const lines = [];
   if (r.company_name) lines.push(r.company_name);
-  lines.push(`${t('cm.receipt.title')}: ${r.receipt_number || t('cm.receipt.pendingNumber')}`);
+  lines.push(`${t('cm.receipt.title')}: ${r.receipt_number}`);
   lines.push(`${t('cm.receipt.customer')}: ${r.customer?.name || ''}${r.customer?.customer_number ? ` (${r.customer.customer_number})` : ''}`);
   const tl = targetLabel(r.target, t);
   if (tl) lines.push(`${t('cm.receipt.for')}: ${tl}`);

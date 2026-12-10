@@ -40,7 +40,10 @@ const PAYMENT_REJECT_KEYS = {
 export function paymentOutcomeMessage(entry) {
   const o = entry.last_outcome || entry.sync_state;
   if (o === 'rejected_invalid_state' || o === 'rejected_stale') {
-    return { key: PAYMENT_REJECT_KEYS[entry.last_code] || 'cm.rejected.generic', text: 'Payment NOT recorded', tone: 'danger' };
+    return { key: PAYMENT_REJECT_KEYS[entry.last_code] || 'cm.rejected.generic', text: 'Payment NOT recorded', tone: 'danger', reported: !!entry.unapplied };
+  }
+  if (o === 'technical_error' && (entry.last_code === 'ZAAD_IN_PROGRESS' || entry.last_code === 'PAYMENT_UNCONFIRMED')) {
+    return { key: 'cm.outcome.zaadWait', text: 'Waiting: a ZAAD payment on this invoice is being checked — will retry', tone: 'warning' };
   }
   if (o === 'technical_error' && entry.last_code === 'RATE_LIMITED') {
     return { key: 'cm.outcome.rateLimited', text: 'Too many payments this hour — will send later', tone: 'warning' };

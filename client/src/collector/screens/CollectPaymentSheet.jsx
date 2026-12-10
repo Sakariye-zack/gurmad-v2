@@ -65,7 +65,9 @@ export default function CollectPaymentSheet({ open, onClose, customer, money, ex
   const [amount, setAmount] = useState('');
   const [method, setMethod] = useState('cash');
   const [reference, setReference] = useState('');
-  const [phone, setPhone] = useState(customer?.phone || '');
+  // P2-1: the push may only go to one of the customer's registered numbers.
+  const zaadPhones = customer?.zaad_phones || [];
+  const [phone, setPhone] = useState(zaadPhones[0] || '');
   const [step, setStep] = useState('form'); // form | confirm | zaad_wait
   const [submitting, setSubmitting] = useState(false);
   const [touched, setTouched] = useState(false);
@@ -96,7 +98,7 @@ export default function CollectPaymentSheet({ open, onClose, customer, money, ex
 
   if (!open) return null;
 
-  const pushAllowed = online && target && !target.standalone && !blocked.has(target.key);
+  const pushAllowed = online && target && !target.standalone && !blocked.has(target.key) && zaadPhones.length > 0;
   // ZAAD push chosen but no longer possible (went offline, target blocked):
   // never silently switch to another method — the collector re-picks.
   const effectiveMethod = method === 'zaad_push' && !pushAllowed ? null : method;
@@ -327,7 +329,7 @@ export default function CollectPaymentSheet({ open, onClose, customer, money, ex
                         {t(METHOD_KEYS[m])}
                         {m === 'zaad_push' && !pushAllowed && (
                           <span className="cm-sub" style={{ display: 'block' }}>
-                            {!online ? t('cm.onlineOnly') : target?.standalone ? t('cm.zaad.notAvailableShort') : t('cm.zaad.blockedShort')}
+                            {!online ? t('cm.onlineOnly') : target?.standalone ? t('cm.zaad.notAvailableShort') : zaadPhones.length === 0 ? t('cm.zaad.noPhone') : t('cm.zaad.blockedShort')}
                           </span>
                         )}
                       </span>
@@ -360,16 +362,16 @@ export default function CollectPaymentSheet({ open, onClose, customer, money, ex
               {effectiveMethod === 'zaad_push' && (
                 <div className="cm-field">
                   <label htmlFor="cm-phone">{t('cm.zaad.phone')}</label>
-                  <input
+                  <select
                     id="cm-phone"
                     className="cm-input"
-                    inputMode="tel"
-                    autoComplete="off"
                     value={phone}
                     onChange={(e) => setPhone(e.target.value)}
                     aria-invalid={touched && !!phoneErrKey}
                     aria-describedby="cm-phone-msg"
-                  />
+                  >
+                    {zaadPhones.map((p) => <option key={p} value={p}>{p}</option>)}
+                  </select>
                   <span id="cm-phone-msg" className={touched && phoneErrKey ? 'cm-field-error' : 'cm-field-hint'}>
                     {touched && phoneErrKey ? t(phoneErrKey) : t('cm.zaad.phoneHint')}
                   </span>

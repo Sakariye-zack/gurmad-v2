@@ -5,6 +5,7 @@ import { useSyncQueueContext } from '../SyncQueueContext.jsx';
 import { useNavigate } from 'react-router-dom';
 import { outcomeMessage, paymentOutcomeMessage } from '../lib/outcomeMessages.js';
 import { fmtAmount, DISPLAY_METHOD_KEYS } from '../lib/money.js';
+import { isSettledPayment } from '../lib/collectorStore.js';
 import { useI18n } from '../../i18n/I18nContext.jsx';
 
 const TERMINAL_OUTCOMES = new Set(['accepted', 'already_applied', 'rejected_stale', 'rejected_invalid_state', 'rejected_geofence', 'rejected_no_gps']);
@@ -50,8 +51,14 @@ export default function SyncCenterScreen() {
                   <div style={{ fontSize: '13px', color: `var(--${msg.tone})`, marginTop: '2px', fontWeight: 600 }}>
                     {t(msg.key, msg.text)}{e.receipt?.receipt_number ? ` · ${e.receipt.receipt_number}` : ''}
                   </div>
+                  {msg.reported && (
+                    <div style={{ fontSize: '12px', color: 'var(--warning)', marginTop: '2px', fontWeight: 700 }}>
+                      {e.unapplied?.status === 'resolved' ? t('cm.unapplied.resolved') : t('cm.unapplied.reported')}
+                    </div>
+                  )}
                 </button>
-                {isTerminal && (
+                {/* A payment can be cleared only once the server answered for it. */}
+                {isTerminal && isSettledPayment(e) && (
                   <button onClick={() => dismissTerminalEntry(e.action_uuid)} aria-label={t('common.dismiss')} style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-muted)', minWidth: '44px', minHeight: '44px' }}>
                     <X size={18} />
                   </button>
