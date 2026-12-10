@@ -28,7 +28,10 @@ const moneyReceived = require('./moneyReceived');
 const { PaymentError, amountPrecisionError } = require('./paymentRules');
 const { getInvoiceBalance, getInvoiceBalancesBulk, getCurrentExchangeRate, EPSILON } = require('./financialCalculations');
 const { getTimezone, localParts } = require('./autoBilling');
-const { COVERED_SQL } = require('./cashoutCalculations');
+const { COVERED_SQL, FIELD_UNVERIFIED_SQL } = require('./cashoutCalculations');
+const zaadAttempts = require('./zaadAttempts');
+const { nationalDigits, formatPhoneLocal } = require('./phone');
+const { createStaffNotification, logNotificationFailure } = require('./staffNotifications');
 const logger = require('./logger');
 
 const COLLECTOR_CHANNEL = 'collector';
@@ -43,9 +46,23 @@ const isCollector = (user) => String((user && user.role) || '').toLowerCase() ==
 const round2 = (n) => Math.round(Number(n) * 100) / 100;
 const curOf = (c) => (c === 'SLSH' ? 'SLSH' : 'USD');
 
-// The open-batch rule of GET /my-assignments (alias b, today = a date param).
-const OPEN_BATCH_SQL = (b, todayParam) =>
-  `${b}.status IN ('assigned', 'in_progress') AND NOT (${b}.auto_generated AND COALESCE(${b}.end_date, ${b}.start_date) < ${todayParam}::date)`;
+// Ownership windows.
+//  - ONLINE (strict, as of now): an open batch (assigned / in progress) that
+//    is not stale — an auto daily list until its own date, a manual batch at
+//    most MANUAL_BATCH_DAYS after its date.
+//  - REPLAY of a payment taken offline, as of its capture day (bounded to
+//    REPLAY_WINDOW_HOURS): a batch of his that covered that day and was open
+//    or has since been closed (completed) — so a customer who left the list
+//    overnight does not reject money legitimately taken yesterday.
+// Rescheduled batch rows (moved to another list) never grant ownership, and
+// an archived customer is never collectable (suspended stays collectable).
+const MANUAL_BATCH_DAYS = 7;
+const REPLAY_WINDOW_HOURS = 48;
+const BATCH_LAST_DAY_SQL = (b) => `(CASE WHEN ${b}.auto_generated THEN COALESCE(${b}.end_date, ${b}.start_date) ELSE COALESCE(${b}.end_date, ${b}.start_date) + ${MANUAL_BATCH_DAYS} END)`;
+const ONLINE_BATCH_SQL = (b, todayParam) =>
+  `(${b}.status IN ('assigned', 'in_progress') AND ${BATCH_LAST_DAY_SQL(b)} >= ${todayParam}::date)`;
+const REPLAY_BATCH_SQL = (b, dayParam) =>
+  `(${b}.status IN ('assigned', 'in_progress', 'partially_completed', 'completed') AND ${b}.start_date <= ${dayParam}::date AND ${BATCH_LAST_DAY_SQL(b)} >= ${dayParam}::date)`;
 
 async function companyToday() {
   const tz = await getTimezone();
@@ -57,23 +74,64 @@ async function resolveEmployeeIdForUser(user, client = pool) {
   return r.rows[0]?.id ?? null;
 }
 
-// Rule (a) OR rule (b) for one customer. employeeId may be null (no
-// employee record): then only the Sub Zone rule can match.
-async function collectorOwnsCustomer(client, { userId, employeeId, customerId, today }) {
+// Company-local capture day of an offline payment, or null when it is
+// missing or older than the replay window (then the strict rule applies).
+function replayCaptureDay(capturedAt, tz, now = Date.now()) {
+  if (!capturedAt) return null;
+  const t = new Date(capturedAt).getTime();
+  if (!Number.isFinite(t) || now - t > REPLAY_WINDOW_HOURS * 3600 * 1000) return null;
+  return localParts(new Date(t), tz).date;
+}
+
+// Rule (a) batch OR rule (b) Sub Zone (as of now) for one customer.
+// employeeId may be null (no employee record): only the Sub Zone rule can
+// match. capturedDay (replay only) widens rule (a) as described above.
+async function collectorOwnsCustomer(client, { userId, employeeId, customerId, today, capturedDay = null }) {
+  if (!Number.isInteger(customerId)) return false;
   const r = await client.query(
     `SELECT (
-       EXISTS (SELECT 1 FROM task_resources tr
-               JOIN tasks t ON t.id = tr.task_id
-               JOIN batches b ON b.id = t.batch_id
-               JOIN batch_customers bc ON bc.batch_id = b.id
-               WHERE tr.resource_type = 'collector' AND tr.resource_id = $2
-                 AND bc.customer_id = $1 AND ${OPEN_BATCH_SQL('b', '$4')})
-       OR EXISTS (SELECT 1 FROM customers c JOIN routes r ON r.id = c.route_id
-                  WHERE c.id = $1 AND r.collector_user_id = $3)
+       EXISTS (SELECT 1 FROM customers c0 WHERE c0.id = $1 AND c0.status <> 'archived')
+       AND (
+         EXISTS (SELECT 1 FROM task_resources tr
+                 JOIN tasks t ON t.id = tr.task_id
+                 JOIN batches b ON b.id = t.batch_id
+                 JOIN batch_customers bc ON bc.batch_id = b.id
+                 WHERE tr.resource_type = 'collector' AND tr.resource_id = $2
+                   AND bc.customer_id = $1 AND bc.status <> 'rescheduled'
+                   AND (${ONLINE_BATCH_SQL('b', '$4')} OR ($5::date IS NOT NULL AND ${REPLAY_BATCH_SQL('b', '$5')})))
+         OR EXISTS (SELECT 1 FROM customers c JOIN routes r ON r.id = c.route_id
+                    WHERE c.id = $1 AND r.collector_user_id = $3)
+       )
      ) AS owns`,
-    [customerId, employeeId ?? -1, userId, today]
+    [customerId, employeeId ?? -1, userId, today, capturedDay]
   );
   return r.rows[0].owns === true;
+}
+
+// The ZAAD phones a push may target: the customer's own registered numbers
+// (phone, alternate phone, WhatsApp), de-duplicated on national digits.
+function customerZaadPhones(row) {
+  const seen = new Set();
+  const out = [];
+  for (const raw of [row.phone, row.alternate_phone, row.whatsapp]) {
+    if (!raw) continue;
+    const key = nationalDigits(raw) || String(raw).replace(/\D/g, '');
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(formatPhoneLocal(raw));
+  }
+  return out;
+}
+
+// True when `phone` is one of the customer's registered numbers (national
+// digits compared; a number that is not a Somaliland mobile is compared on
+// its plain digits).
+async function phoneBelongsToCustomer(client, customerId, phone) {
+  const r = (await client.query('SELECT phone, alternate_phone, whatsapp FROM customers WHERE id = $1', [customerId])).rows[0];
+  if (!r) return false;
+  const want = nationalDigits(phone) || String(phone || '').replace(/\D/g, '');
+  if (!want) return false;
+  return [r.phone, r.alternate_phone, r.whatsapp].some((x) => x && (nationalDigits(x) || String(x).replace(/\D/g, '')) === want);
 }
 
 // ---------------------------------------------------------------------
@@ -145,13 +203,13 @@ async function loadMoneyBlocks(customerIds, client = pool) {
 // by name.
 async function loadDueSubZoneCustomers(userId, excludeIds, client = pool) {
   const rows = (await client.query(
-    `SELECT c.id AS customer_id, c.customer_number, c.name, c.business_name, c.phone, c.address_line, c.customer_type,
+    `SELECT c.id AS customer_id, c.customer_number, c.name, c.business_name, c.phone, c.alternate_phone, c.whatsapp, c.address_line, c.customer_type,
             c.lat, c.lng, z.name AS zone_name, COALESCE(g.name, g.code) AS group_name, COALESCE(r.name, r.code) AS route_name
      FROM customers c
      JOIN routes r ON r.id = c.route_id
      LEFT JOIN zones z ON z.id = c.zone_id
      LEFT JOIN groups g ON g.id = c.group_id
-     WHERE r.collector_user_id = $1 AND NOT (c.id = ANY($2::int[]))
+     WHERE r.collector_user_id = $1 AND NOT (c.id = ANY($2::int[])) AND c.status <> 'archived'
        AND (EXISTS (SELECT 1 FROM invoices i WHERE i.customer_id = c.id AND i.status IN ('unpaid', 'partial'))
             OR EXISTS (SELECT 1 FROM debts d WHERE d.customer_id = c.id AND d.status = 'unpaid' AND (d.invoice_id IS NULL OR d.source = 'auto_invoice')))
      ORDER BY c.name ASC, c.id ASC
@@ -160,7 +218,7 @@ async function loadDueSubZoneCustomers(userId, excludeIds, client = pool) {
   )).rows;
   const blocks = await loadMoneyBlocks(rows.map((r) => r.customer_id), client);
   return rows
-    .map((r) => ({ ...r, money: blocks.get(r.customer_id) || emptyMoneyBlock() }))
+    .map(({ alternate_phone, whatsapp, ...r }) => ({ ...r, zaad_phones: customerZaadPhones({ phone: r.phone, alternate_phone, whatsapp }), money: blocks.get(r.customer_id) || emptyMoneyBlock() }))
     .filter((r) => r.money.customer_total_due.USD > EPSILON || r.money.customer_total_due.SLSH > EPSILON);
 }
 
@@ -286,20 +344,116 @@ async function buildReceipt(paymentId, userId, client = pool) {
 async function findByActionUuid(client, userId, uuid) {
   if (!uuid) return null;
   const r = await client.query(
-    'SELECT id, invoice_id, debt_id, collected_via_debt_id FROM payments WHERE cashier_id = $1 AND client_action_uuid = $2',
+    `SELECT id, invoice_id, debt_id, collected_via_debt_id, amount, currency, method, reference_code
+     FROM payments WHERE cashier_id = $1 AND client_action_uuid = $2`,
     [userId, uuid]
   );
   return r.rows[0] || null;
 }
 
-const reject = (status, code, message) => ({ kind: 'rejected', status, code, message });
+const reject = (status, code, message, extra = {}) => ({ kind: 'rejected', status, code, message, ...extra });
+const NOT_YOURS_MSG = 'This customer is not on your list or in your Sub Zones.';
 
-async function priorOutcome(prior, input, user) {
+// The same action uuid must carry the very same payment: target, amount,
+// currency, method and reference. Anything else is a different payment.
+function sameAction(prior, input) {
   const sameTarget = input.invoiceId !== null
     ? prior.invoice_id === input.invoiceId
     : (prior.debt_id === input.debtId || prior.collected_via_debt_id === input.debtId);
-  if (!sameTarget) return reject(409, 'IDEMPOTENCY_MISMATCH', 'This action id was already used for a different payment.');
+  return sameTarget
+    && Math.abs(Number(prior.amount) - input.amt) < 1e-9
+    && prior.currency === input.cur
+    && prior.method === input.method
+    && (prior.reference_code || null) === (input.ref || null);
+}
+
+async function priorOutcome(prior, input, user) {
+  if (!sameAction(prior, input)) return reject(409, 'IDEMPOTENCY_MISMATCH', 'This action id was already used for a different payment.');
   return { kind: 'already_applied', receipt: await buildReceipt(prior.id, user.id) };
+}
+
+// ---------------------------------------------------------------------
+// Unapplied field collections (offline money the server could not apply).
+// ---------------------------------------------------------------------
+async function findUnapplied(client, userId, uuid) {
+  if (!uuid) return null;
+  return (await client.query(
+    'SELECT * FROM field_collections_unapplied WHERE collector_user_id = $1 AND action_uuid = $2', [userId, uuid])).rows[0] || null;
+}
+
+const unappliedAck = (row) => ({ id: row.id, status: row.status });
+const unappliedOutcome = (row) => reject(409, row.reject_code, row.reject_message || 'Not recorded.', { unapplied: unappliedAck(row) });
+
+// Cashiers / Group leaders of the customer's Sub Zone (or, when the customer
+// is unknown, of the collector's Sub Zones) + active admins.
+async function unappliedRecipients(customerId, collectorUserId) {
+  const r = await pool.query(
+    `SELECT DISTINCT u.id FROM v2_users u
+     WHERE u.is_active = TRUE AND (u.role = 'admin' OR u.id IN (
+       SELECT r.cashier_user_id FROM routes r
+        WHERE r.cashier_user_id IS NOT NULL AND (r.id = (SELECT route_id FROM customers WHERE id = $1) OR ($1::int IS NULL AND r.collector_user_id = $2))
+       UNION
+       SELECT g.leader_user_id FROM groups g
+        WHERE g.leader_user_id IS NOT NULL AND (g.id = (SELECT group_id FROM customers WHERE id = $1)
+              OR ($1::int IS NULL AND g.id IN (SELECT group_id FROM routes WHERE collector_user_id = $2)))))
+     ORDER BY u.id`,
+    [customerId, collectorUserId]
+  );
+  return r.rows.map((x) => x.id);
+}
+
+// Store one terminal replay rejection (idempotent per collector + uuid),
+// audit it and notify the people who must resolve it — only on first insert.
+// fields: { invoiceId, debtId, amt, cur, method, ref, uuid, capturedAt }.
+async function storeUnapplied(user, f, code, message) {
+  const existing = await findUnapplied(pool, user.id, f.uuid);
+  if (existing) return existing;
+  let customerId = null;
+  if (Number.isInteger(f.invoiceId)) customerId = (await pool.query('SELECT customer_id FROM invoices WHERE id = $1', [f.invoiceId])).rows[0]?.customer_id ?? null;
+  else if (Number.isInteger(f.debtId)) customerId = (await pool.query('SELECT customer_id FROM debts WHERE id = $1', [f.debtId])).rows[0]?.customer_id ?? null;
+  const ins = await pool.query(
+    `INSERT INTO field_collections_unapplied
+       (collector_user_id, action_uuid, customer_id, invoice_id, debt_id, amount, currency, method, reference_code, captured_at, reject_code, reject_message)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+     ON CONFLICT (collector_user_id, action_uuid) DO NOTHING RETURNING *`,
+    [user.id, f.uuid, customerId, f.invoiceId, f.debtId, f.amt, f.cur, f.method, f.ref, f.capturedAt, String(code).slice(0, 40), message ? String(message).slice(0, 500) : null]
+  );
+  if (!ins.rows.length) return findUnapplied(pool, user.id, f.uuid);
+  const row = ins.rows[0];
+  const fail = (e) => logger.error('collector_unapplied_side_effect_failed', { id: row.id, message: e && e.message });
+  await logAudit({
+    actorId: user.id, actorUsername: user.username, action: 'collector.payment_unapplied', entityType: 'field_collection_unapplied', entityId: row.id,
+    before: null, after: { ...row },
+  }).catch(fail);
+  try {
+    const cust = customerId ? (await pool.query('SELECT name, business_name, customer_number FROM customers WHERE id = $1', [customerId])).rows[0] : null;
+    const who = cust ? `${cust.business_name || cust.name} (${cust.customer_number})` : 'an unknown customer';
+    const amt = zaadAttempts.fmtAmt(f.amt, f.cur);
+    for (const id of await unappliedRecipients(customerId, user.id)) {
+      await createStaffNotification({
+        recipientId: id, eventType: 'collector.unapplied_payment', entityType: 'field_collection_unapplied', entityId: row.id,
+        title: `Field payment not applied — ${user.username}`,
+        body: `Collector ${user.username} took ${amt} (${f.method}) from ${who} offline, but it could not be recorded (${code}). He still holds this money: resolve it in Cashout → Collectors holding cash (applied manually, or returned to the customer).`,
+      }).catch((e) => logNotificationFailure('collector_unapplied', e));
+    }
+  } catch (e) {
+    fail(e);
+  }
+  return row;
+}
+
+// Lenient parse of a replayed payment that FAILED validation, so the money
+// can still be kept as unapplied when its basics are readable. Null when not.
+function parseForUnapplied(action) {
+  const a = action && typeof action === 'object' ? action : {};
+  const uuid = typeof a.action_uuid === 'string' ? a.action_uuid.trim().toLowerCase() : '';
+  const amt = Number(a.amount);
+  const cur = String(a.currency || '').toUpperCase();
+  if (!UUID_RE.test(uuid) || !Number.isFinite(amt) || amt <= 0 || amt > MAX_AMOUNT || !['USD', 'SLSH'].includes(cur) || !COLLECTOR_METHODS.includes(a.method)) return null;
+  const id = (x) => (/^\d{1,10}$/.test(String(x ?? '')) && Number(x) > 0 && Number(x) <= 2147483647 ? Number(x) : null);
+  const d = a.captured_at ? new Date(String(a.captured_at)) : null;
+  const ref = a.reference_code ? String(a.reference_code).trim().slice(0, 50) : null;
+  return { uuid, amt, cur, method: a.method, ref: ref || null, invoiceId: id(a.invoice_id), debtId: id(a.debt_id), capturedAt: d && !Number.isNaN(d.getTime()) && d.getTime() <= Date.now() ? d : null };
 }
 
 async function auditRejection(user, input, outcome, source) {
@@ -322,24 +476,41 @@ async function auditRejection(user, input, outcome, source) {
 async function recordCollectorPayment({ user, employeeId, input, source }) {
   const prior = await findByActionUuid(pool, user.id, input.uuid);
   if (prior) return priorOutcome(prior, input, user);
+  if (source === 'replay') {
+    const held = await findUnapplied(pool, user.id, input.uuid);
+    if (held) return unappliedOutcome(held);
+  }
 
   const rate = consumePaymentAttempt(user.id);
   if (!rate.ok) return { kind: 'rate_limited', retryAfterSec: rate.retryAfterSec };
 
   const outcome = await recordInTransaction({ user, employeeId, input, source });
-  if (outcome.kind === 'rejected') await auditRejection(user, input, outcome, source);
+  if (outcome.kind === 'rejected' && !outcome.retryable) {
+    await auditRejection(user, input, outcome, source);
+    // A terminal rejection of money taken OFFLINE: the collector holds that
+    // money — keep it server side (never let it vanish with the queue entry).
+    if (source === 'replay' && outcome.code !== 'IDEMPOTENCY_MISMATCH') {
+      const row = await storeUnapplied(user, input, outcome.code, outcome.message);
+      return { ...outcome, unapplied: unappliedAck(row) };
+    }
+  }
   return outcome;
 }
 
 async function recordInTransaction({ user, employeeId, input, source }) {
-  const { today } = await companyToday();
+  const { tz, today } = await companyToday();
+  const collector = isCollector(user);
+  const capturedDay = source === 'replay' ? replayCaptureDay(input.capturedAt, tz) : null;
+  // Ids cannot be enumerated: for a collector a missing invoice / debt and a
+  // customer who is not his get the SAME answer.
+  const missing = (what) => (collector ? reject(403, 'NOT_YOUR_CUSTOMER', NOT_YOURS_MSG) : reject(404, 'NOT_FOUND', `${what} not found.`));
   // Unlocked peek at a debt target, only to pick the lock order: an
   // invoice-linked (auto) debt is collected through its invoice, so the
   // INVOICE row is locked first (the order every payment route uses).
   let peekDebt = null;
   if (input.debtId !== null) {
     peekDebt = (await pool.query('SELECT id, invoice_id, source FROM debts WHERE id = $1', [input.debtId])).rows[0];
-    if (!peekDebt) return reject(404, 'NOT_FOUND', 'Debt not found.');
+    if (!peekDebt) return missing('Debt');
   }
 
   const client = await pool.connect();
@@ -353,12 +524,12 @@ async function recordInTransaction({ user, employeeId, input, source }) {
     if (input.invoiceId !== null || peekDebt.invoice_id !== null) {
       const invId = input.invoiceId !== null ? input.invoiceId : peekDebt.invoice_id;
       invoiceRow = (await client.query('SELECT id, customer_id, status FROM invoices WHERE id = $1 FOR UPDATE', [invId])).rows[0];
-      if (!invoiceRow) { await client.query('ROLLBACK'); return reject(404, 'NOT_FOUND', 'Invoice not found.'); }
+      if (!invoiceRow) { await client.query('ROLLBACK'); return missing('Invoice'); }
       if (peekDebt) debtRow = (await client.query('SELECT * FROM debts WHERE id = $1', [peekDebt.id])).rows[0];
       customerId = invoiceRow.customer_id;
     } else {
       debtRow = (await client.query('SELECT * FROM debts WHERE id = $1 FOR UPDATE', [input.debtId])).rows[0];
-      if (!debtRow) { await client.query('ROLLBACK'); return reject(404, 'NOT_FOUND', 'Debt not found.'); }
+      if (!debtRow) { await client.query('ROLLBACK'); return missing('Debt'); }
       customerId = debtRow.customer_id;
     }
 
@@ -368,11 +539,26 @@ async function recordInTransaction({ user, employeeId, input, source }) {
     const again = await findByActionUuid(client, user.id, input.uuid);
     if (again) { await client.query('ROLLBACK'); return priorOutcome(again, input, user); }
 
-    if (isCollector(user)) {
-      const owns = await collectorOwnsCustomer(client, { userId: user.id, employeeId, customerId, today });
+    if (collector) {
+      const owns = await collectorOwnsCustomer(client, { userId: user.id, employeeId, customerId, today, capturedDay });
       if (!owns) {
         await client.query('ROLLBACK');
-        return reject(403, 'NOT_YOUR_CUSTOMER', 'This customer is not on your list or in your Sub Zones.');
+        return reject(403, 'NOT_YOUR_CUSTOMER', NOT_YOURS_MSG);
+      }
+    }
+
+    // A ZAAD push on this invoice is in flight, or its outcome is still
+    // unknown: never record other money on it meanwhile (the same block as
+    // the staff ZAAD flow). Retryable — an offline payment is sent again later.
+    if (invoiceRow) {
+      const zs = (await zaadAttempts.zaadStateFor([invoiceRow.id])).get(invoiceRow.id);
+      if (zaadAttempts.ZAAD_INFLIGHT.has(invoiceRow.id) || (zs && zs.in_progress)) {
+        await client.query('ROLLBACK');
+        return reject(409, 'ZAAD_IN_PROGRESS', 'A ZAAD request for this invoice is in progress. Try again when it has finished.', { retryable: true });
+      }
+      if (zs && zs.blocked_until) {
+        await client.query('ROLLBACK');
+        return reject(409, 'PAYMENT_UNCONFIRMED', 'A recent ZAAD payment on this invoice could not be confirmed. An admin must check the merchant account first.', { retryable: true });
       }
     }
 
@@ -506,7 +692,29 @@ async function toHandOver(userId) {
     [userId]
   )).rows;
   const s = summarise(moneyReceived.foldPaymentRows(grouped));
+  const unv = (await pool.query(
+    `SELECT COUNT(*)::int AS n,
+            COALESCE(SUM(p.amount) FILTER (WHERE p.currency = 'USD'), 0) AS usd,
+            COALESCE(SUM(p.amount) FILTER (WHERE p.currency = 'SLSH'), 0) AS slsh
+     FROM payments p
+     WHERE p.cashier_id = $1 AND ${moneyReceived.RECEIVED_SQL('p')} AND ${FIELD_UNVERIFIED_SQL('p')} AND NOT ${COVERED_SQL('p')}`,
+    [userId]
+  )).rows[0];
+  const ua = (await pool.query(
+    `SELECT COUNT(*)::int AS n,
+            COALESCE(SUM(amount) FILTER (WHERE currency = 'USD'), 0) AS usd,
+            COALESCE(SUM(amount) FILTER (WHERE currency = 'SLSH'), 0) AS slsh
+     FROM field_collections_unapplied WHERE collector_user_id = $1 AND status = 'open'`,
+    [userId]
+  )).rows[0];
   return {
+    // Manually recorded eDahab / ZAAD (transaction code typed in): counted in
+    // `electronic`, and listed here until a cashout confirms it against the
+    // merchant statement (phase 2 cashout 1).
+    electronic_unconfirmed: { count: unv.n, USD: round2(unv.usd), SLSH: round2(unv.slsh) },
+    // Offline money the server could not apply — still held, not in the
+    // totals above (it is not a recorded payment).
+    unapplied: { count: ua.n, by_currency: { USD: round2(ua.usd), SLSH: round2(ua.slsh) } },
     count: s.count,
     by_currency: s.by_currency,
     cash: { USD: s.by_method.USD.cash, SLSH: s.by_method.SLSH.cash },
@@ -519,8 +727,9 @@ async function toHandOver(userId) {
 }
 
 module.exports = {
-  COLLECTOR_CHANNEL, COLLECTOR_METHODS, UUID_RE, OPEN_BATCH_SQL,
-  isCollector, companyToday, resolveEmployeeIdForUser, collectorOwnsCustomer,
+  COLLECTOR_CHANNEL, COLLECTOR_METHODS, UUID_RE, REPLAY_WINDOW_HOURS, MANUAL_BATCH_DAYS,
+  isCollector, companyToday, resolveEmployeeIdForUser, collectorOwnsCustomer, customerZaadPhones, phoneBelongsToCustomer,
+  findUnapplied, storeUnapplied, parseForUnapplied, unappliedAck,
   emptyMoneyBlock, loadMoneyBlocks, loadDueSubZoneCustomers, currentRatePublic,
   consumePaymentAttempt, ratePerHour, validatePaymentInput,
   recordCollectorPayment, buildReceipt, myCollections, toHandOver,

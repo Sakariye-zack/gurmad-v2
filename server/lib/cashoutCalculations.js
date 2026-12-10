@@ -587,18 +587,46 @@ async function listUncoveredPayments({ zoneName = null, cashierId = null, client
   }));
 }
 
-// "Collectors holding cash" (collector money chain, phase 1): per COLLECTOR,
-// the money received (lib/moneyReceived RECEIVED_SQL) that they recorded in
-// the field and that no live cashout covers (COVERED_SQL — the very same
-// "covered" rule as the "Not yet cashed out" panel above, so the two lists
-// never disagree). READ-ONLY: collector cashouts arrive in phase 2; until
-// then this list makes field money visible instead of silently missing from
-// the cashier-only panel. Scope (caller-resolved, fail closed upstream):
-//   zoneId      — only payments on customers of this district;
-//   leaderUserId — only payments on customers whose Sub Zone has this
-//                 cashier (routes.cashier_user_id) or whose Group this user
-//                 leads (groups.leader_user_id).
-// Amounts are kept per currency and split cash / electronic (ZAAD, eDahab).
+// Collector money chain — field money not yet handed over.
+//
+// FIELD_UNVERIFIED_SQL: a manual eDahab / ZAAD payment a collector recorded
+// in the field (transaction code typed in, no gateway confirmation). It is
+// real money in the merchant account only once someone checks the code
+// against the merchant statement — phase 2's cashout 1 (collector handover)
+// does exactly that, and a payment that cashout covers is no longer listed.
+// A ZAAD API push (gateway-confirmed attempt) is verified and never counts.
+const FIELD_UNVERIFIED_SQL = (p) => `(${p}.channel = 'collector' AND ${p}.method IN ('zaad', 'edahab') AND NOT ${GATEWAY_SQL(p)})`;
+
+// Scope of an unapplied field collection (alias f, joined customer alias fc,
+// NULL when the ids the phone sent match no customer): its customer's
+// district / Sub Zone / Group, falling back to the collector's own employee
+// district and Sub Zones. Pushes params; returns SQL ('' = no restriction).
+function unappliedScopeSql(params, { zoneId = null, leaderUserId = null } = {}) {
+  const where = [];
+  if (zoneId !== null) {
+    params.push(zoneId);
+    where.push(`COALESCE(fc.zone_id, (SELECT e.zone_id FROM employees e WHERE e.user_id = f.collector_user_id ORDER BY e.id LIMIT 1)) = $${params.length}`);
+  }
+  if (leaderUserId !== null) {
+    params.push(leaderUserId);
+    const n = params.length;
+    where.push(`(EXISTS (SELECT 1 FROM routes hr WHERE hr.cashier_user_id = $${n} AND (hr.id = fc.route_id OR (fc.id IS NULL AND hr.collector_user_id = f.collector_user_id)))
+              OR EXISTS (SELECT 1 FROM groups hg WHERE hg.leader_user_id = $${n} AND (hg.id = fc.group_id OR (fc.id IS NULL AND hg.id IN (SELECT r2.group_id FROM routes r2 WHERE r2.collector_user_id = f.collector_user_id)))))`);
+  }
+  return where.join(' AND ');
+}
+
+// "Collectors holding cash" (read-only; collector cashouts arrive in phase
+// 2): per collector — keyed on payments.channel = 'collector', so money a
+// user took in the field stays listed even if his role changes later —
+//   - received money (RECEIVED_SQL) no live cashout covers (COVERED_SQL, the
+//     same rule as "Not yet cashed out"), split cash / electronic, with the
+//     electronic part still unconfirmed (FIELD_UNVERIFIED_SQL);
+//   - open unapplied field collections (offline money the server could not
+//     apply) — he holds that money too.
+// Scope (caller-resolved, fail closed upstream): zoneId — customers of that
+// district; leaderUserId — customers whose Sub Zone this cashier holds or
+// whose Group this user leads.
 async function listCollectorHoldings({ zoneId = null, leaderUserId = null, client = pool } = {}) {
   const params = [];
   const where = [];
@@ -608,36 +636,79 @@ async function listCollectorHoldings({ zoneId = null, leaderUserId = null, clien
     where.push(`(EXISTS (SELECT 1 FROM routes hr WHERE hr.id = mr_c.route_id AND hr.cashier_user_id = $${params.length})
               OR EXISTS (SELECT 1 FROM groups hg WHERE hg.id = mr_c.group_id AND hg.leader_user_id = $${params.length}))`);
   }
-  const r = await client.query(
+  const paid = (await client.query(
     `WITH h AS (
-       SELECT p.cashier_id, p.method, p.currency, p.amount, p.amount_usd, p.created_at
+       SELECT p.cashier_id, p.method, p.currency, p.amount, p.amount_usd, p.created_at, ${FIELD_UNVERIFIED_SQL('p')} AS unverified
        ${PAYMENT_CUSTOMER_FROM('p')}
-       JOIN v2_users u ON u.id = p.cashier_id AND u.role = 'collector'
-       WHERE ${RECEIVED_SQL('p')} AND NOT ${COVERED_SQL('p')}
+       WHERE p.channel = 'collector' AND p.cashier_id IS NOT NULL AND ${RECEIVED_SQL('p')} AND NOT ${COVERED_SQL('p')}
          ${where.length ? `AND ${where.join(' AND ')}` : ''}
      )
-     SELECT h.cashier_id, u.username, u.full_name, u.zone, COUNT(*)::int AS payment_count,
-            COALESCE(SUM(h.amount) FILTER (WHERE h.currency = 'USD'), 0) AS usd,
-            COALESCE(SUM(h.amount) FILTER (WHERE h.currency = 'SLSH'), 0) AS slsh,
-            COALESCE(SUM(h.amount) FILTER (WHERE h.currency = 'USD' AND h.method IN ('cash', 'slsh')), 0) AS cash_usd,
-            COALESCE(SUM(h.amount) FILTER (WHERE h.currency = 'SLSH' AND h.method IN ('cash', 'slsh')), 0) AS cash_slsh,
-            COALESCE(SUM(h.amount_usd), 0) AS usd_equiv,
-            MIN(h.created_at) AS oldest_at, MAX(h.created_at) AS newest_at
-     FROM h JOIN v2_users u ON u.id = h.cashier_id
-     GROUP BY h.cashier_id, u.username, u.full_name, u.zone
-     ORDER BY MIN(h.created_at) ASC, h.cashier_id ASC`,
+     SELECT cashier_id, COUNT(*)::int AS payment_count,
+            COALESCE(SUM(amount) FILTER (WHERE currency = 'USD'), 0) AS usd,
+            COALESCE(SUM(amount) FILTER (WHERE currency = 'SLSH'), 0) AS slsh,
+            COALESCE(SUM(amount) FILTER (WHERE currency = 'USD' AND method IN ('cash', 'slsh')), 0) AS cash_usd,
+            COALESCE(SUM(amount) FILTER (WHERE currency = 'SLSH' AND method IN ('cash', 'slsh')), 0) AS cash_slsh,
+            COALESCE(SUM(amount) FILTER (WHERE currency = 'USD' AND unverified), 0) AS unv_usd,
+            COALESCE(SUM(amount) FILTER (WHERE currency = 'SLSH' AND unverified), 0) AS unv_slsh,
+            COUNT(*) FILTER (WHERE unverified)::int AS unv_count,
+            COALESCE(SUM(amount_usd), 0) AS usd_equiv,
+            MIN(created_at) AS oldest_at, MAX(created_at) AS newest_at
+     FROM h GROUP BY cashier_id`,
     params
-  );
-  return r.rows.map((x) => {
-    const amounts = { USD: round(Number(x.usd), 2), SLSH: round(Number(x.slsh), 2) };
-    const cash = { USD: round(Number(x.cash_usd), 2), SLSH: round(Number(x.cash_slsh), 2) };
+  )).rows;
+  const uParams = [];
+  const uScope = unappliedScopeSql(uParams, { zoneId, leaderUserId });
+  const unapplied = (await client.query(
+    `SELECT f.collector_user_id, COUNT(*)::int AS n,
+            COALESCE(SUM(f.amount) FILTER (WHERE f.currency = 'USD'), 0) AS usd,
+            COALESCE(SUM(f.amount) FILTER (WHERE f.currency = 'SLSH'), 0) AS slsh,
+            MIN(f.created_at) AS oldest_at
+     FROM field_collections_unapplied f LEFT JOIN customers fc ON fc.id = f.customer_id
+     WHERE f.status = 'open' ${uScope ? `AND ${uScope}` : ''}
+     GROUP BY f.collector_user_id`,
+    uParams
+  )).rows;
+  const ids = [...new Set([...paid.map((r) => r.cashier_id), ...unapplied.map((r) => r.collector_user_id)])];
+  if (!ids.length) return [];
+  const users = new Map((await client.query('SELECT id, username, full_name, zone FROM v2_users WHERE id = ANY($1::int[])', [ids])).rows.map((u) => [u.id, u]));
+  const byPaid = new Map(paid.map((r) => [r.cashier_id, r]));
+  const byUnapplied = new Map(unapplied.map((r) => [r.collector_user_id, r]));
+  const rows = ids.map((id) => {
+    const x = byPaid.get(id);
+    const u = byUnapplied.get(id);
+    const user = users.get(id) || {};
+    const amounts = x ? { USD: round(Number(x.usd), 2), SLSH: round(Number(x.slsh), 2) } : { USD: 0, SLSH: 0 };
+    const cash = x ? { USD: round(Number(x.cash_usd), 2), SLSH: round(Number(x.cash_slsh), 2) } : { USD: 0, SLSH: 0 };
+    const oldest = [x && x.oldest_at, u && u.oldest_at].filter(Boolean).map((d) => new Date(d)).sort((a, b) => a - b)[0] || null;
     return {
-      collector_id: x.cashier_id, collector_name: x.full_name || x.username, username: x.username, zone: x.zone,
-      payment_count: x.payment_count, amounts, cash,
+      collector_id: id, collector_name: user.full_name || user.username || `#${id}`, username: user.username || null, zone: user.zone || null,
+      payment_count: x ? x.payment_count : 0, amounts, cash,
       electronic: { USD: round(amounts.USD - cash.USD, 2), SLSH: round(amounts.SLSH - cash.SLSH, 2) },
-      usd_equiv: round(Number(x.usd_equiv), 2), oldest_at: x.oldest_at, newest_at: x.newest_at,
+      electronic_unconfirmed: x ? { USD: round(Number(x.unv_usd), 2), SLSH: round(Number(x.unv_slsh), 2), count: x.unv_count } : { USD: 0, SLSH: 0, count: 0 },
+      unapplied: u ? { count: u.n, amounts: { USD: round(Number(u.usd), 2), SLSH: round(Number(u.slsh), 2) } } : { count: 0, amounts: { USD: 0, SLSH: 0 } },
+      usd_equiv: x ? round(Number(x.usd_equiv), 2) : 0,
+      oldest_at: oldest, newest_at: x ? x.newest_at : null,
     };
   });
+  rows.sort((a, b) => (new Date(a.oldest_at) - new Date(b.oldest_at)) || (a.collector_id - b.collector_id));
+  return rows;
+}
+
+// Collectors whose manually recorded field eDahab / ZAAD (FIELD_UNVERIFIED)
+// has stayed uncovered for more than `hours` — for the hourly monitor.
+async function listStaleFieldUnverified({ hours = 24, client = pool } = {}) {
+  const r = await client.query(
+    `SELECT p.cashier_id, COUNT(*)::int AS n, MIN(p.created_at) AS oldest_at,
+            COALESCE(SUM(p.amount) FILTER (WHERE p.currency = 'USD'), 0) AS usd,
+            COALESCE(SUM(p.amount) FILTER (WHERE p.currency = 'SLSH'), 0) AS slsh,
+            (SELECT COALESCE(u.full_name, u.username) FROM v2_users u WHERE u.id = p.cashier_id) AS name
+     FROM payments p
+     WHERE p.cashier_id IS NOT NULL AND ${RECEIVED_SQL('p')} AND ${FIELD_UNVERIFIED_SQL('p')} AND NOT ${COVERED_SQL('p')}
+       AND p.created_at < (NOW() - make_interval(hours => $1))::timestamp
+     GROUP BY p.cashier_id ORDER BY p.cashier_id`,
+    [hours]
+  );
+  return r.rows.map((x) => ({ collector_id: x.cashier_id, name: x.name, count: x.n, oldest_at: x.oldest_at, amounts: { USD: round(Number(x.usd), 2), SLSH: round(Number(x.slsh), 2) } }));
 }
 
 // Monitor planning (pure): which alerts to send now, given the overdue
@@ -679,5 +750,5 @@ module.exports = {
   CURRENCIES, METHODS, ELECTRONIC_METHODS, CURRENCY_EPS, DENOMINATIONS, DEFAULT_CONTROLS,
   bucketForMethod, getCashoutControls, getCurrentRate, foldExpected, computeBreakdownForPeriod, listElectronicPayments,
   normalizeCashCount, normalizeElectronicConfirm, resolveElectronicConfirm, buildBreakdown, classifyVariance, computeDepositStatus, requiredDeposit,
-  getCashoutV2Since, listUncoveredPayments, listCollectorHoldings, COVERED_SQL, planCashoutAlerts, PENDING_OVERDUE_HOURS, UNCOVERED_STALE_DAYS, DEPOSIT_UNVERIFIED_HOURS,
+  getCashoutV2Since, listUncoveredPayments, listCollectorHoldings, listStaleFieldUnverified, unappliedScopeSql, COVERED_SQL, GATEWAY_SQL, FIELD_UNVERIFIED_SQL, planCashoutAlerts, PENDING_OVERDUE_HOURS, UNCOVERED_STALE_DAYS, DEPOSIT_UNVERIFIED_HOURS,
 };

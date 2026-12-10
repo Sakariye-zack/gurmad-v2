@@ -124,6 +124,8 @@ const TAXONOMY = {
   'collector.payment_recorded':  { category: 'Financial', severity: 'INFO' },
   'collector.payment_rejected':  { category: 'Financial', severity: 'WARNING' },
   'collector.zaad_requested':    { category: 'Financial', severity: 'INFO' },
+  'collector.payment_unapplied': { category: 'Financial', severity: 'WARNING' },
+  'collector.unapplied_resolved': { category: 'Financial', severity: 'WARNING' },
 
   // Cashout Documents
   'cashout.attachment_upload':  { category: 'Cashout Documents', severity: 'INFO' },

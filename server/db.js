@@ -2213,6 +2213,38 @@ async function runCollectorMoneyMigrations() {
   await pool.query(`CREATE UNIQUE INDEX IF NOT EXISTS uq_payments_client_action ON payments(cashier_id, client_action_uuid) WHERE client_action_uuid IS NOT NULL;`);
   // "My collections" / "to hand over": one collector's payments by day.
   await pool.query(`CREATE INDEX IF NOT EXISTS idx_payments_collector_day ON payments(cashier_id, created_at) WHERE channel = 'collector';`);
+  // Offline field collections the server could NOT apply on replay (customer
+  // left the list, already paid, overpayment, ...). The collector still holds
+  // that money, so it never vanishes: it is kept here — idempotent per
+  // (collector, action uuid) — counted in his "to hand over" and in
+  // "Collectors holding cash", and stays 'open' until an admin or a cashier
+  // in scope resolves it with a note (applied manually / returned). The
+  // invoice / debt ids are kept as sent (no FK: they may not exist).
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS field_collections_unapplied (
+      id SERIAL PRIMARY KEY,
+      collector_user_id INTEGER NOT NULL REFERENCES v2_users(id) ON DELETE RESTRICT,
+      action_uuid UUID NOT NULL,
+      customer_id INTEGER REFERENCES customers(id) ON DELETE SET NULL,
+      invoice_id INTEGER,
+      debt_id INTEGER,
+      amount NUMERIC NOT NULL CHECK (amount > 0),
+      currency VARCHAR(4) NOT NULL CHECK (currency IN ('USD', 'SLSH')),
+      method VARCHAR(10) NOT NULL CHECK (method IN ('cash', 'edahab', 'zaad')),
+      reference_code VARCHAR(50),
+      captured_at TIMESTAMPTZ,
+      reject_code VARCHAR(40) NOT NULL,
+      reject_message TEXT,
+      status VARCHAR(10) NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'resolved')),
+      resolved_by INTEGER REFERENCES v2_users(id) ON DELETE SET NULL,
+      resolved_at TIMESTAMPTZ,
+      resolution_note TEXT,
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE (collector_user_id, action_uuid),
+      CHECK (status <> 'resolved' OR (resolved_by IS NOT NULL AND resolved_at IS NOT NULL AND resolution_note IS NOT NULL))
+    );
+  `);
+  await pool.query(`CREATE INDEX IF NOT EXISTS idx_fcu_open ON field_collections_unapplied(collector_user_id) WHERE status = 'open';`);
 }
 
 // Risk fix 8 — money integrity checker: one state row with the latest run

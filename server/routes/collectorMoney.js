@@ -1,4 +1,5 @@
 const express = require('express');
+const crypto = require('crypto');
 const { pool, logAudit } = require('../db');
 const { requireRole } = require('../middleware/auth');
 const paymentsRouter = require('./payments');
@@ -61,6 +62,11 @@ router.post('/payments', requireRole(...COLLECTOR_ROLES), async (req, res) => {
 // change must never turn received money into a reconciliation case).
 // Standalone debts have no invoice, so no WAAFI attempt guard: ZAAD for them
 // is recorded manually with the transaction code (method 'zaad').
+// Order (ids cannot be enumerated): ownership FIRST — a missing invoice /
+// debt and a customer who is not his get the same 403 NOT_YOUR_CUSTOMER —
+// then the debt / invoice state. The target phone must be one of the
+// customer's own registered numbers (phone, alternate, WhatsApp): the app
+// lets the collector CHOOSE among them, never type a free number.
 router.post('/payments/zaad-request', requireRole(...COLLECTOR_ROLES), async (req, res) => {
   const b = req.body || {};
   const parseId = (raw) => (raw === undefined || raw === null || raw === '' ? null : (/^\d+$/.test(String(raw)) && Number(raw) > 0 && Number(raw) <= 2147483647 ? Number(raw) : NaN));
@@ -78,11 +84,26 @@ router.post('/payments/zaad-request', requireRole(...COLLECTOR_ROLES), async (re
   if (precision) return bad(res, precision);
 
   try {
+    const collector = cm.isCollector(req.user);
+    const employeeId = await cm.resolveEmployeeIdForUser(req.user);
+    const { today } = await cm.companyToday();
+    const notYours = async (entityType, entityId) => {
+      await logAudit({
+        actorId: req.user.id, actorUsername: req.user.username, action: 'collector.payment_rejected', entityType, entityId,
+        before: null, after: { source: 'zaad_push', code: 'NOT_YOUR_CUSTOMER', amount: amt, currency: cur },
+      }).catch((e) => logger.error('collector_zaad_reject_audit_failed', { message: e && e.message }));
+      return { status: 403, code: 'NOT_YOUR_CUSTOMER', message: 'This customer is not on your list or in your Sub Zones.' };
+    };
+    const owns = (customerId) => (!collector ? Promise.resolve(true)
+      : cm.collectorOwnsCustomer(pool, { userId: req.user.id, employeeId, customerId, today }));
+    const send = (e) => bad(res, e.message, e.code, e.status);
+
     let invoiceId = invoiceIdIn;
     let viaDebtId = null;
     if (debtId !== null) {
       const debt = (await pool.query('SELECT * FROM debts WHERE id = $1', [debtId])).rows[0];
-      if (!debt) return bad(res, 'Debt not found.', 'NOT_FOUND', 404);
+      if (!debt) return collector ? send(await notYours('debt', debtId)) : bad(res, 'Debt not found.', 'NOT_FOUND', 404);
+      if (!(await owns(debt.customer_id))) return send(await notYours('debt', debtId));
       if (debt.invoice_id === null) return bad(res, 'ZAAD push is not available for a standalone debt — record the ZAAD payment with its transaction code instead.', 'ZAAD_NOT_AVAILABLE', 409);
       const blocked = debtPayments.checkAutoDebtForCollection(debt);
       if (blocked) return bad(res, blocked.message, blocked.code, blocked.status);
@@ -94,17 +115,14 @@ router.post('/payments/zaad-request', requireRole(...COLLECTOR_ROLES), async (re
       res.set('Retry-After', String(rate.retryAfterSec));
       return bad(res, 'Too many payment attempts in the last hour. Wait a few minutes and try again.', 'RATE_LIMITED', 429);
     }
-    const employeeId = await cm.resolveEmployeeIdForUser(req.user);
-    const { today } = await cm.companyToday();
+    // Runs inside runStaffZaadRequest BEFORE any existence / state check.
     const accessCheck = async (invoice) => {
-      if (!cm.isCollector(req.user)) return null;
-      const owns = await cm.collectorOwnsCustomer(pool, { userId: req.user.id, employeeId, customerId: invoice.customer_id, today });
-      if (owns) return null;
-      await logAudit({
-        actorId: req.user.id, actorUsername: req.user.username, action: 'collector.payment_rejected', entityType: 'invoice', entityId: invoice.id,
-        before: null, after: { source: 'zaad_push', code: 'NOT_YOUR_CUSTOMER', amount: amt, currency: cur },
-      }).catch(() => {});
-      return { status: 403, code: 'NOT_YOUR_CUSTOMER', message: 'This customer is not on your list or in your Sub Zones.' };
+      if (!invoice) return collector ? notYours('invoice', invoiceId) : { status: 404, code: 'NOT_FOUND', message: 'Invoice not found.' };
+      if (!(await owns(invoice.customer_id))) return notYours('invoice', invoice.id);
+      if (!(await cm.phoneBelongsToCustomer(pool, invoice.customer_id, phoneDigits))) {
+        return { status: 400, code: 'PHONE_NOT_REGISTERED', message: "This phone number is not registered for this customer. Choose one of the customer's own numbers." };
+      }
+      return null;
     };
     const onRecorded = async (payment) => {
       await logAudit({
@@ -120,6 +138,19 @@ router.post('/payments/zaad-request', requireRole(...COLLECTOR_ROLES), async (re
     if (!res.headersSent) return bad(res, 'Failed to process the ZAAD request.', 'INTERNAL', 500);
     return undefined;
   }
+});
+
+// GET /queue-key — the per-user RECOVERY key of the collector app's
+// encrypted offline queue. Payment entries are additionally encrypted with
+// it (the session key changes at every login), so payments a collector took
+// offline survive a fresh sign-in on the same phone and can only be read by
+// that same user after he authenticates again. Derived server side
+// (HMAC of JWT_SECRET, never stored, never the JWT secret itself); the app
+// keeps it in memory only. Not cacheable.
+router.get('/queue-key', requireRole(...COLLECTOR_ROLES), (req, res) => {
+  const key = crypto.createHmac('sha256', process.env.JWT_SECRET).update(`gurmad-collector-queue-recovery:v1:${req.user.id}`).digest('base64');
+  res.set('Cache-Control', 'no-store');
+  res.json({ data: { key, user_id: req.user.id } });
 });
 
 // GET /my-collections?date=YYYY-MM-DD (default: today, company timezone) —

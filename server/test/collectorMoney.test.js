@@ -107,8 +107,13 @@ test('collector payment: own list customer ok, receipt, channel/cashier_id; othe
   assert.ok(audit.rows.length >= 2);
   const rec = await db.query(`SELECT 1 FROM v2_audit_log WHERE action = 'collector.payment_recorded' AND entity_id = $1`, [r.data.payment_id]);
   assert.equal(rec.rows.length, 1);
-  // unknown invoice -> 404; bad input -> 400
-  assert.equal((await pay(sz.token, { invoice_id: 2147480000, amount: 1, currency: 'USD' })).status, 404);
+  // unknown invoice -> the same 403 as "not yours" (ids cannot be enumerated); bad input -> 400
+  const unknown = await pay(sz.token, { invoice_id: 2147480000, amount: 1, currency: 'USD' });
+  assert.equal(unknown.status, 403);
+  assert.equal(unknown.body.error.code, 'NOT_YOUR_CUSTOMER');
+  const unknownDebt = await pay(sz.token, { debt_id: 2147480000, amount: 1, currency: 'USD' });
+  assert.equal(unknownDebt.status, 403);
+  assert.equal(unknownDebt.body.error.code, 'NOT_YOUR_CUSTOMER');
   assert.equal((await pay(sz.token, { invoice_id: inv.id, debt_id: 1, amount: 1, currency: 'USD' })).status, 400);
   assert.equal((await pay(sz.token, { invoice_id: inv.id, amount: 'abc', currency: 'USD' })).status, 400);
   assert.equal((await pay(sz.token, { invoice_id: inv.id, amount: 1, currency: 'EUR' })).status, 400);
@@ -234,11 +239,18 @@ test('idempotency: same action uuid replayed, online retry, concurrent duplicate
   const mm = await pay(sz.token, { ...a, invoice_id: inv2.id });
   assert.equal(mm.status, 409);
   assert.equal(mm.body.error.code, 'IDEMPOTENCY_MISMATCH');
+  // ... and so is any other difference: amount, currency, method, reference.
+  for (const diff of [{ amount: 4 }, { currency: 'SLSH', amount: 3 }, { method: 'edahab', reference_code: 'EDX-' + uniq() }, { method: 'cash', reference_code: 'X1' }]) {
+    const r = await pay(sz.token, { ...a, action_type: undefined, ...diff });
+    assert.equal(r.status, 409, JSON.stringify(diff));
+    assert.equal(r.body.error.code, 'IDEMPOTENCY_MISMATCH', JSON.stringify(diff));
+  }
   // Another user replaying the same uuid never sees the first collector's payment.
   const sz2 = await mkSubZone(w, 1);
   const foreign = await replay(sz2.token, [a]);
   assert.equal(foreign.body.results[0].outcome, 'rejected_invalid_state');
   assert.equal(foreign.body.results[0].code, 'NOT_YOUR_CUSTOMER');
+  assert.ok(!foreign.body.results[0].data, 'never the first collector\'s receipt');
   // Replay rejections are terminal (retryable false) and carry a code.
   const big = await replay(sz.token, [payAction({ invoice_id: inv.id, amount: 999, currency: 'USD' })]);
   assert.equal(big.body.results[0].outcome, 'rejected_invalid_state');
@@ -323,9 +335,12 @@ test('ZAAD push: stub approval, in-flight guard, unknown outcome blocks resend, 
   const sz = await mkSubZone(w, 1);
   const c = sz.custs[0];
   const zaad = (body) => api('POST', '/collection-sync/payments/zaad-request', { token: sz.token, body });
+  // The push may only target one of the customer's own numbers: register
+  // the stub-gateway phone as the customer's alternate phone first.
+  const reg = async (kind) => { const ph = await freeMagicPhone(kind); await db.query('UPDATE customers SET alternate_phone = $1 WHERE id = $2', [ph, c.id]); return ph; };
 
   const inv = await invoice(w, c, 10);
-  const ok = await zaad({ invoice_id: inv.id, amount: 4, currency: 'USD', phone: await freeMagicPhone('01') });
+  const ok = await zaad({ invoice_id: inv.id, amount: 4, currency: 'USD', phone: await reg('01') });
   assert.equal(ok.status, 201, JSON.stringify(ok.body));
   const [p] = await paymentsOf('id = $1', [ok.data.id]);
   assert.equal(p.method, 'zaad');
@@ -341,13 +356,13 @@ test('ZAAD push: stub approval, in-flight guard, unknown outcome blocks resend, 
   assert.equal((await db.query(`SELECT 1 FROM v2_audit_log WHERE action = 'collector.zaad_requested' AND entity_id = $1`, [p.id])).rows.length, 1);
 
   // overpaying push never reaches the gateway
-  const over = await zaad({ invoice_id: inv.id, amount: 50, currency: 'USD', phone: await freeMagicPhone('01') });
+  const over = await zaad({ invoice_id: inv.id, amount: 50, currency: 'USD', phone: await reg('01') });
   assert.equal(over.status, 409);
   assert.equal(over.body.error.code, 'OVERPAYMENT');
 
   // In flight: two concurrent pushes on one invoice -> one wins, one ZAAD_IN_PROGRESS.
   const inv2 = await invoice(w, c, 10);
-  const slowPhone = await freeMagicPhone('03');
+  const slowPhone = await reg('03');
   const [x, y] = await Promise.all([
     zaad({ invoice_id: inv2.id, amount: 2, currency: 'USD', phone: slowPhone }),
     new Promise((r) => setTimeout(r, 200)).then(() => zaad({ invoice_id: inv2.id, amount: 2, currency: 'USD', phone: slowPhone })),
@@ -357,10 +372,10 @@ test('ZAAD push: stub approval, in-flight guard, unknown outcome blocks resend, 
 
   // Unknown outcome -> 504, then the invoice is blocked (never resend).
   const inv3 = await invoice(w, c, 10);
-  const unk = await zaad({ invoice_id: inv3.id, amount: 2, currency: 'USD', phone: await freeMagicPhone('05') });
+  const unk = await zaad({ invoice_id: inv3.id, amount: 2, currency: 'USD', phone: await reg('05') });
   assert.equal(unk.status, 504);
   assert.equal(unk.body.error.code, 'ZAAD_UNKNOWN');
-  const blocked = await zaad({ invoice_id: inv3.id, amount: 2, currency: 'USD', phone: await freeMagicPhone('01') });
+  const blocked = await zaad({ invoice_id: inv3.id, amount: 2, currency: 'USD', phone: await reg('01') });
   assert.equal(blocked.status, 409);
   assert.equal(blocked.body.error.code, 'PAYMENT_UNCONFIRMED');
   const note = await db.query(`SELECT body FROM v2_staff_notifications WHERE event_type = 'payment.zaad_reconciliation' AND body LIKE $1`, [`%${sz.col.username}%`]);
@@ -377,11 +392,11 @@ test('ZAAD push: stub approval, in-flight guard, unknown outcome blocks resend, 
   const invD = await invoice(w, c, 10);
   assert.equal((await api('POST', '/payments', { token: w.tokens.admin, body: { invoice_id: invD.id, amount: 4, currency: 'USD', method: 'cash' } })).status, 201);
   const auto = (await db.query(`SELECT id FROM debts WHERE invoice_id = $1 AND source = 'auto_invoice' AND status = 'unpaid'`, [invD.id])).rows[0];
-  const viaDebt = await zaad({ debt_id: auto.id, amount: 6, currency: 'USD', phone: await freeMagicPhone('01') });
+  const viaDebt = await zaad({ debt_id: auto.id, amount: 6, currency: 'USD', phone: await reg('01') });
   assert.equal(viaDebt.status, 201, JSON.stringify(viaDebt.body));
   assert.equal((await db.query('SELECT status FROM debts WHERE id = $1', [auto.id])).rows[0].status, 'paid');
   const sd = await api('POST', '/debts', { token: w.tokens.admin, body: { customer_id: c.id, amount: 3, currency: 'USD' } });
-  const sdz = await zaad({ debt_id: sd.data.id, amount: 1, currency: 'USD', phone: await freeMagicPhone('01') });
+  const sdz = await zaad({ debt_id: sd.data.id, amount: 1, currency: 'USD', phone: await reg('01') });
   assert.equal(sdz.status, 409);
   assert.equal(sdz.body.error.code, 'ZAAD_NOT_AVAILABLE');
   assert.equal((await zaad({ invoice_id: inv.id, amount: 1, currency: 'USD', phone: '12' })).status, 400);
@@ -509,7 +524,7 @@ test('rate limit: per collector, payment attempts per hour; replay gets a retrya
   const LIMIT = 60;
   for (let i = 0; i < LIMIT; i++) {
     const r = await pay(sz.token, { invoice_id: 2147480000 - i, amount: 1, currency: 'USD' });
-    assert.equal(r.status, 404, `attempt ${i}`);
+    assert.equal(r.status, 403, `attempt ${i}`);
   }
   const limited = await pay(sz.token, { invoice_id: inv.id, amount: 1, currency: 'USD' });
   assert.equal(limited.status, 429);
@@ -518,6 +533,7 @@ test('rate limit: per collector, payment attempts per hour; replay gets a retrya
   assert.equal(rp.body.results[0].outcome, 'technical_error');
   assert.equal(rp.body.results[0].retryable, true);
   assert.equal(rp.body.results[0].code, 'RATE_LIMITED');
+  assert.ok(rp.body.results[0].retry_after_sec > 0, 'tells the app when to retry');
   const z = await api('POST', '/collection-sync/payments/zaad-request', { token: sz.token, body: { invoice_id: inv.id, amount: 1, currency: 'USD', phone: await freeMagicPhone('01') } });
   assert.equal(z.status, 429);
   assert.equal((await paymentsOf('invoice_id = $1', [inv.id])).length, 0);
@@ -580,4 +596,240 @@ test('my-assignments money block, due Sub Zone customers, and collectors holding
   assert.equal(integ.status, 200, JSON.stringify(integ.body));
   assert.ok(!integ.data.violations.some((v) => (v.entity === 'payment' && ids.includes(v.id)) || (v.entity === 'invoice' && v.id === i1.id) || v.check === 'checker_error'),
     JSON.stringify(integ.data.violations.slice(0, 5)));
+});
+
+// ---------------------------------------------------------------------
+// Security review fix round
+// ---------------------------------------------------------------------
+const dayShift = (date, n) => { const d = new Date(date + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+const noonUtc = (date) => new Date(date + 'T12:00:00Z').toISOString();
+const notesFor = async (eventType, recipientId, entityId) => (await db.query(
+  'SELECT 1 FROM v2_staff_notifications WHERE event_type = $1 AND recipient_id = $2 AND entity_id = $3', [eventType, recipientId, entityId])).rows.length;
+
+test('P1-1: a rejected offline payment is kept as unapplied (idempotent), counted, notified once, resolvable with a note', async () => {
+  const w = await setupWorld();
+  const sz = await mkSubZone(w, 1);
+  const adminId = (await db.query(`SELECT id FROM v2_users WHERE username = 't_admin'`)).rows[0].id;
+  await db.query('UPDATE routes SET cashier_user_id = $1 WHERE id = $2', [w.ids.t_cashier, sz.route.id]);
+  const inv = await invoice(w, sz.custs[0], 10);
+  // Paid at the office while the collector was offline -> his replay overpays.
+  assert.equal((await api('POST', '/payments', { token: w.tokens.admin, body: { invoice_id: inv.id, amount: 10, currency: 'USD', method: 'cash' } })).status, 201);
+  const a = payAction({ invoice_id: inv.id, amount: 6, currency: 'USD' });
+  const r1 = await replay(sz.token, [a]);
+  const res1 = r1.body.results[0];
+  assert.equal(res1.outcome, 'rejected_invalid_state');
+  assert.equal(res1.retryable, false);
+  assert.equal(res1.code, 'ALREADY_PAID');
+  assert.ok(res1.unapplied && res1.unapplied.id, JSON.stringify(res1));
+  assert.equal(res1.unapplied.status, 'open');
+  const r2 = await replay(sz.token, [a]);
+  assert.equal(r2.body.results[0].unapplied.id, res1.unapplied.id);
+  const rows = (await db.query('SELECT * FROM field_collections_unapplied WHERE action_uuid = $1', [a.action_uuid])).rows;
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].customer_id, sz.custs[0].id);
+  assert.equal(Number(rows[0].amount), 6);
+  // notified once: the Sub Zone's cashier and the admins
+  assert.equal(await notesFor('collector.unapplied_payment', w.ids.t_cashier, rows[0].id), 1);
+  assert.equal(await notesFor('collector.unapplied_payment', adminId, rows[0].id), 1);
+  assert.equal(await notesFor('collector.unapplied_payment', w.ids.t_cashier_b, rows[0].id), 0);
+  // counted where the money is tracked
+  const mine = await api('GET', '/collection-sync/my-collections', { token: sz.token });
+  assert.deepEqual(mine.data.to_hand_over.unapplied, { count: 1, by_currency: { USD: 6, SLSH: 0 } });
+  const hold = await api('GET', '/cashouts/collectors-holding', { token: w.tokens.admin });
+  const row = hold.data.find((x) => x.collector_id === sz.col.uid);
+  assert.deepEqual(row.unapplied, { count: 1, amounts: { USD: 6, SLSH: 0 } });
+  assert.ok((await api('GET', '/cashouts/collectors-holding', { token: w.tokens.cashier })).data.some((x) => x.collector_id === sz.col.uid));
+  assert.ok(!(await api('GET', '/cashouts/collectors-holding', { token: w.tokens.cashierB })).data.some((x) => x.collector_id === sz.col.uid));
+  const list = await api('GET', '/cashouts/collector-unapplied', { token: w.tokens.cashier });
+  assert.ok(list.data.some((x) => x.id === rows[0].id && x.reject_code === 'ALREADY_PAID'));
+  assert.ok(!(await api('GET', '/cashouts/collector-unapplied', { token: w.tokens.cashierB })).data.some((x) => x.id === rows[0].id));
+  // resolve: collector / out-of-scope cashier / missing note refused
+  const url = `/cashouts/collector-unapplied/${rows[0].id}/resolve`;
+  assert.equal((await api('PUT', url, { token: sz.token, body: { note: 'returned to customer' } })).status, 403);
+  assert.equal((await api('PUT', url, { token: w.tokens.cashierB, body: { note: 'returned to customer' } })).status, 404);
+  assert.equal((await api('PUT', url, { token: w.tokens.head, body: { note: 'returned to customer' } })).status, 403);
+  assert.equal((await api('PUT', url, { token: w.tokens.cashier, body: { note: 'ok' } })).status, 400);
+  const ok = await api('PUT', url, { token: w.tokens.cashier, body: { note: 'Returned the $6 to the customer' } });
+  assert.equal(ok.status, 200, JSON.stringify(ok.body));
+  assert.equal(ok.data.status, 'resolved');
+  assert.equal((await api('PUT', url, { token: w.tokens.admin, body: { note: 'again again' } })).status, 409);
+  assert.equal((await db.query(`SELECT 1 FROM v2_audit_log WHERE action = 'collector.unapplied_resolved' AND entity_id = $1`, [rows[0].id])).rows.length, 1);
+  assert.equal((await db.query(`SELECT 1 FROM v2_audit_log WHERE action = 'collector.payment_unapplied' AND entity_id = $1`, [rows[0].id])).rows.length, 1);
+  const after = await api('GET', '/collection-sync/my-collections', { token: sz.token });
+  assert.equal(after.data.to_hand_over.unapplied.count, 0);
+  // the replayed action is still answered as the same (now resolved) item
+  const r3 = await replay(sz.token, [a]);
+  assert.deepEqual(r3.body.results[0].unapplied, { id: rows[0].id, status: 'resolved' });
+  // an online rejection is NOT stored (the collector sees it on the spot)
+  const on = await pay(sz.token, { invoice_id: inv.id, amount: 1, currency: 'USD' });
+  assert.equal(on.status, 409);
+  assert.equal((await db.query('SELECT 1 FROM field_collections_unapplied WHERE collector_user_id = $1', [sz.col.uid])).rows.length, 1);
+  // an invalid-but-readable offline action is kept too; garbage is not
+  const badCents = await replay(sz.token, [payAction({ invoice_id: inv.id, amount: 1.234, currency: 'USD' })]);
+  assert.equal(badCents.body.results[0].code, 'VALIDATION');
+  assert.ok(badCents.body.results[0].unapplied);
+  const garbage = await replay(sz.token, [payAction({ invoice_id: inv.id, amount: 'x', currency: 'USD' })]);
+  assert.equal(garbage.body.results[0].unapplied, undefined);
+});
+
+test('P1-1: replayed payments use ownership as of the capture day (48 h); online stays strict', async () => {
+  const w = await setupWorld();
+  const t = await today(w);
+  const sz = await mkSubZone(w, 1);
+  const c = sz.custs[0];
+  await db.query('UPDATE routes SET collector_user_id = NULL WHERE id = $1', [sz.route.id]); // no Sub Zone fallback
+  // The list was yesterday's (and is now closed).
+  await db.query(`UPDATE batches SET start_date = $2::date, end_date = $2::date, status = 'completed' WHERE id = $1`, [sz.batch.id, dayShift(t, -1)]);
+  const inv = await invoice(w, c, 20);
+  const online = await pay(sz.token, { invoice_id: inv.id, amount: 1, currency: 'USD' });
+  assert.equal(online.status, 403);
+  const yesterday = await replay(sz.token, [payAction({ invoice_id: inv.id, amount: 2, currency: 'USD', captured_at: noonUtc(dayShift(t, -1)) })]);
+  assert.equal(yesterday.body.results[0].outcome, 'accepted', JSON.stringify(yesterday.body));
+  const old = await replay(sz.token, [payAction({ invoice_id: inv.id, amount: 2, currency: 'USD', captured_at: noonUtc(dayShift(t, -3)) })]);
+  assert.equal(old.body.results[0].code, 'NOT_YOUR_CUSTOMER');
+  assert.ok(old.body.results[0].unapplied, 'the money is kept as unapplied');
+  // A cancelled list grants nothing, even replayed.
+  await db.query(`UPDATE batches SET status = 'cancelled' WHERE id = $1`, [sz.batch.id]);
+  const cancelled = await replay(sz.token, [payAction({ invoice_id: inv.id, amount: 1, currency: 'USD', captured_at: noonUtc(dayShift(t, -1)) })]);
+  assert.equal(cancelled.body.results[0].code, 'NOT_YOUR_CUSTOMER');
+});
+
+test('P2-6: archived customers, rescheduled rows and stale manual batches grant no ownership', async () => {
+  const w = await setupWorld();
+  const t = await today(w);
+  const sz = await mkSubZone(w, 2);
+  const [c1, c2] = sz.custs;
+  const inv1 = await invoice(w, c1, 10);
+  const inv2 = await invoice(w, c2, 10);
+  // archived: refused even through his Sub Zone; dropped from money / due lists
+  await db.query(`UPDATE customers SET status = 'archived' WHERE id = $1`, [c1.id]);
+  assert.equal((await pay(sz.token, { invoice_id: inv1.id, amount: 1, currency: 'USD' })).body.error.code, 'NOT_YOUR_CUSTOMER');
+  const late = await mkCust(w, sz);
+  await invoice(w, late, 4);
+  await db.query(`UPDATE customers SET status = 'archived' WHERE id = $1`, [late.id]);
+  const ma = await api('GET', '/collection-sync/my-assignments', { token: sz.token });
+  const listed = ma.data.batches.flatMap((b) => b.customers).find((x) => x.customer_id === c1.id);
+  assert.deepEqual(listed.money.invoices, []);
+  assert.ok(!ma.data.due_customers.some((x) => x.customer_id === late.id));
+  // suspended stays collectable
+  await db.query(`UPDATE customers SET status = 'suspended' WHERE id = $1`, [c2.id]);
+  assert.equal((await pay(sz.token, { invoice_id: inv2.id, amount: 1, currency: 'USD' })).status, 201);
+  // without the Sub Zone rule: rescheduled row and stale manual batch
+  await db.query('UPDATE routes SET collector_user_id = NULL WHERE id = $1', [sz.route.id]);
+  assert.equal((await pay(sz.token, { invoice_id: inv2.id, amount: 1, currency: 'USD' })).status, 201);
+  await db.query(`UPDATE batch_customers SET status = 'rescheduled', rescheduled_to_batch_id = batch_id WHERE batch_id = $1 AND customer_id = $2`, [sz.batch.id, c2.id]);
+  assert.equal((await pay(sz.token, { invoice_id: inv2.id, amount: 1, currency: 'USD' })).status, 403);
+  await db.query(`UPDATE batch_customers SET status = 'pending', rescheduled_to_batch_id = NULL WHERE batch_id = $1 AND customer_id = $2`, [sz.batch.id, c2.id]);
+  await db.query(`UPDATE batches SET auto_generated = FALSE, start_date = $2::date, end_date = NULL WHERE id = $1`, [sz.batch.id, dayShift(t, -5)]);
+  assert.equal((await pay(sz.token, { invoice_id: inv2.id, amount: 1, currency: 'USD' })).status, 201);
+  await db.query(`UPDATE batches SET start_date = $2::date WHERE id = $1`, [sz.batch.id, dayShift(t, -8)]);
+  assert.equal((await pay(sz.token, { invoice_id: inv2.id, amount: 1, currency: 'USD' })).status, 403);
+});
+
+test('P2-2 / P2-1: ZAAD push — uniform 403 for missing or foreign ids, phone must be the customer\'s own', async () => {
+  const w = await setupWorld();
+  const sz = await mkSubZone(w, 1);
+  const c = sz.custs[0];
+  const zaad = (body) => api('POST', '/collection-sync/payments/zaad-request', { token: sz.token, body });
+  const ph = await freeMagicPhone('01');
+  for (const body of [{ invoice_id: 2147480001 }, { debt_id: 2147480001 }]) {
+    const r = await zaad({ ...body, amount: 1, currency: 'USD', phone: ph });
+    assert.equal(r.status, 403, JSON.stringify(body));
+    assert.equal(r.body.error.code, 'NOT_YOUR_CUSTOMER');
+  }
+  // someone else's standalone debt: 403, not ZAAD_NOT_AVAILABLE
+  const dB = await api('POST', '/debts', { token: w.tokens.admin, body: { customer_id: w.custB.id, amount: 3, currency: 'USD' } });
+  assert.equal((await zaad({ debt_id: dB.data.id, amount: 1, currency: 'USD', phone: ph })).body.error.code, 'NOT_YOUR_CUSTOMER');
+  // someone else's voided invoice: 403, not CONFLICT
+  const vB = await invoice(w, w.custB, 3);
+  await api('PUT', `/invoices/${vB.id}/void`, { token: w.tokens.admin, body: { reason: 'test void' } });
+  assert.equal((await zaad({ invoice_id: vB.id, amount: 1, currency: 'USD', phone: ph })).body.error.code, 'NOT_YOUR_CUSTOMER');
+
+  const inv = await invoice(w, c, 10);
+  const free = await zaad({ invoice_id: inv.id, amount: 1, currency: 'USD', phone: ph });
+  assert.equal(free.status, 400);
+  assert.equal(free.body.error.code, 'PHONE_NOT_REGISTERED');
+  assert.equal((await db.query('SELECT 1 FROM portal_zaad_attempts WHERE invoice_id = $1', [inv.id])).rows.length, 0);
+  // registered as WhatsApp in +252 form: matches on national digits
+  await db.query('UPDATE customers SET whatsapp = $1 WHERE id = $2', ['+252' + ph.slice(1), c.id]);
+  const ok = await zaad({ invoice_id: inv.id, amount: 1, currency: 'USD', phone: ph });
+  assert.equal(ok.status, 201, JSON.stringify(ok.body));
+  const ma = await api('GET', '/collection-sync/my-assignments', { token: sz.token });
+  const listed = ma.data.batches.flatMap((b) => b.customers).find((x) => x.customer_id === c.id);
+  assert.ok(listed.zaad_phones.length >= 2, JSON.stringify(listed.zaad_phones));
+});
+
+test('P2-3: no field payment while a ZAAD push is in flight or unconfirmed on the invoice (replay retries)', async () => {
+  const w = await setupWorld();
+  const sz = await mkSubZone(w, 1);
+  const c = sz.custs[0];
+  const inv = await invoice(w, c, 10);
+  const att = (await db.query(
+    `INSERT INTO portal_zaad_attempts (customer_id, invoice_id, amount, currency, phone, source, staff_user_id, status, finished_at)
+     VALUES ($1,$2,1,'USD','0699019999','staff',$3,'unknown',NOW()) RETURNING id`, [c.id, inv.id, sz.col.uid])).rows[0].id;
+  const on = await pay(sz.token, { invoice_id: inv.id, amount: 1, currency: 'USD' });
+  assert.equal(on.status, 409);
+  assert.equal(on.body.error.code, 'PAYMENT_UNCONFIRMED');
+  const rp = await replay(sz.token, [payAction({ invoice_id: inv.id, amount: 1, currency: 'USD' })]);
+  assert.equal(rp.body.results[0].outcome, 'technical_error');
+  assert.equal(rp.body.results[0].retryable, true);
+  assert.equal(rp.body.results[0].code, 'PAYMENT_UNCONFIRMED');
+  assert.equal(rp.body.results[0].unapplied, undefined);
+  await db.query(`UPDATE portal_zaad_attempts SET status = 'pending', finished_at = NULL, created_at = NOW() WHERE id = $1`, [att]);
+  assert.equal((await pay(sz.token, { invoice_id: inv.id, amount: 1, currency: 'USD' })).body.error.code, 'ZAAD_IN_PROGRESS');
+  await db.query(`UPDATE portal_zaad_attempts SET status = 'failed', finished_at = NOW() WHERE id = $1`, [att]);
+  assert.equal((await pay(sz.token, { invoice_id: inv.id, amount: 1, currency: 'USD' })).status, 201);
+});
+
+test('P1-3 / P2-7: field eDahab / ZAAD manual tracked as unconfirmed, stale alert once a day; holdings keyed on channel', async () => {
+  const w = await setupWorld();
+  const sz = await mkSubZone(w, 1);
+  const c = sz.custs[0];
+  await db.query('UPDATE routes SET cashier_user_id = $1 WHERE id = $2', [w.ids.t_cashier, sz.route.id]);
+  const inv = await invoice(w, c, 30);
+  const ed = await pay(sz.token, { invoice_id: inv.id, amount: 5, currency: 'USD', method: 'edahab', reference_code: 'EDU-' + uniq() });
+  assert.equal(ed.status, 201);
+  const ph = await freeMagicPhone('01');
+  await db.query('UPDATE customers SET alternate_phone = $1 WHERE id = $2', [ph, c.id]);
+  assert.equal((await api('POST', '/collection-sync/payments/zaad-request', { token: sz.token, body: { invoice_id: inv.id, amount: 3, currency: 'USD', phone: ph } })).status, 201);
+  const mine = await api('GET', '/collection-sync/my-collections', { token: sz.token });
+  assert.deepEqual(mine.data.to_hand_over.electronic_unconfirmed, { count: 1, USD: 5, SLSH: 0 });
+  assert.deepEqual(mine.data.to_hand_over.electronic, { USD: 8, SLSH: 0 });
+  const hold = (await api('GET', '/cashouts/collectors-holding', { token: w.tokens.admin })).data.find((x) => x.collector_id === sz.col.uid);
+  assert.deepEqual(hold.electronic_unconfirmed, { USD: 5, SLSH: 0, count: 1 });
+
+  // older than 24 h -> the hourly monitor alerts the finance people and his cashier, once a day
+  await db.query(`UPDATE payments SET created_at = created_at - interval '25 hours' WHERE id = $1`, [ed.data.payment_id]);
+  const { checkOnce } = require('../lib/cashoutMonitor');
+  await checkOnce();
+  const adminId = (await db.query(`SELECT id FROM v2_users WHERE username = 't_admin'`)).rows[0].id;
+  assert.equal(await notesFor('collector.electronic_unconfirmed', adminId, sz.col.uid), 1);
+  assert.equal(await notesFor('collector.electronic_unconfirmed', w.ids.t_cashier, sz.col.uid), 1);
+  assert.equal(await notesFor('collector.electronic_unconfirmed', w.ids.t_head, sz.col.uid), 1);
+  await checkOnce();
+  assert.equal(await notesFor('collector.electronic_unconfirmed', adminId, sz.col.uid), 1);
+
+  // the user's role changes later: his field money is still listed
+  await db.query(`UPDATE v2_users SET role = 'cashier' WHERE id = $1`, [sz.col.uid]);
+  try {
+    assert.ok((await api('GET', '/cashouts/collectors-holding', { token: w.tokens.admin })).data.some((x) => x.collector_id === sz.col.uid));
+  } finally {
+    await db.query(`UPDATE v2_users SET role = 'collector' WHERE id = $1`, [sz.col.uid]);
+  }
+});
+
+test('queue recovery key: per user, stable, collector-only, never cached', async () => {
+  const w = await setupWorld();
+  const a = await mkSubZone(w, 1);
+  const b = await mkSubZone(w, 1);
+  const k1 = await api('GET', '/collection-sync/queue-key', { token: a.token });
+  const k2 = await api('GET', '/collection-sync/queue-key', { token: a.token });
+  const k3 = await api('GET', '/collection-sync/queue-key', { token: b.token });
+  assert.equal(k1.status, 200);
+  assert.equal(k1.data.key, k2.data.key);
+  assert.notEqual(k1.data.key, k3.data.key);
+  assert.equal(Buffer.from(k1.data.key, 'base64').length, 32);
+  assert.equal((await api('GET', '/collection-sync/queue-key', { token: w.tokens.cashier })).status, 403);
+  const raw = await fetch(`${process.env.TEST_BASE}/api/v2/collection-sync/queue-key`, { headers: { Authorization: 'Bearer ' + a.token } });
+  assert.equal(raw.headers.get('cache-control'), 'no-store');
 });

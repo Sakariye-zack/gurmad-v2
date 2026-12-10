@@ -10,7 +10,7 @@ const {
   computeExpectedForPeriod, hasOverlappingCashout, EPSILON, DENOMINATIONS, CURRENCIES,
   getCashoutControls, getCurrentRate, computeBreakdownForPeriod, listElectronicPayments, normalizeCashCount,
   normalizeElectronicConfirm, resolveElectronicConfirm, buildBreakdown, classifyVariance, computeDepositStatus, requiredDeposit,
-  listUncoveredPayments, listCollectorHoldings,
+  listUncoveredPayments, listCollectorHoldings, unappliedScopeSql,
 } = require('../lib/cashoutCalculations');
 const { computeAssignment } = require('../lib/cashierAssignment');
 const { getTimezone } = require('../lib/autoBilling');
@@ -319,15 +319,100 @@ router.get('/uncovered', authenticateToken, requireRole(...VIEW_ROLES), async (r
 const HOLDINGS_ROLES = ['admin', 'head_of_cashiers', 'gudoomiye', 'zone_accountant', 'cashier'];
 router.get('/collectors-holding', authenticateToken, requireRole(...HOLDINGS_ROLES), async (req, res) => {
   try {
-    const zs = await resolveZoneScope(req.user, { scopedRoles: [...ZONE_SCOPED_ROLES, 'cashier'] });
-    if (zs.mode === 'none') return res.json({ data: [], meta: { totals: { USD: 0, SLSH: 0 }, collectors: 0 } });
-    const isCashier = (req.user.role || '').toLowerCase() === 'cashier';
-    const rows = await listCollectorHoldings({ zoneId: zs.mode === 'zone' ? zs.zoneId : null, leaderUserId: isCashier ? req.user.id : null });
-    const totals = rows.reduce((t, r) => ({ USD: t.USD + r.amounts.USD, SLSH: t.SLSH + r.amounts.SLSH }), { USD: 0, SLSH: 0 });
-    res.json({ data: rows, meta: { totals: { USD: Number(totals.USD.toFixed(2)), SLSH: Number(totals.SLSH.toFixed(2)) }, collectors: rows.length } });
+    const empty = { USD: 0, SLSH: 0 };
+    const scope = await collectorMoneyScope(req.user);
+    if (!scope) return res.json({ data: [], meta: { totals: empty, unapplied: empty, electronic_unconfirmed: empty, collectors: 0 } });
+    const rows = await listCollectorHoldings(scope);
+    const sum = (pick) => {
+      const t = rows.reduce((a, r) => ({ USD: a.USD + pick(r).USD, SLSH: a.SLSH + pick(r).SLSH }), { USD: 0, SLSH: 0 });
+      return { USD: Number(t.USD.toFixed(2)), SLSH: Number(t.SLSH.toFixed(2)) };
+    };
+    res.json({ data: rows, meta: {
+      totals: sum((r) => r.amounts), unapplied: sum((r) => r.unapplied.amounts), electronic_unconfirmed: sum((r) => r.electronic_unconfirmed), collectors: rows.length,
+    } });
   } catch (err) {
     console.error('collectors-holding failed:', err && err.message);
     res.status(500).json({ error: { message: 'Failed to load collector holdings.', code: 'INTERNAL' } });
+  }
+});
+
+// Shared scope of the collector-money lists for the caller (fail closed):
+// null = sees nothing; else { zoneId, leaderUserId } for the list helpers.
+async function collectorMoneyScope(user) {
+  const zs = await resolveZoneScope(user, { scopedRoles: [...ZONE_SCOPED_ROLES, 'cashier'] });
+  if (zs.mode === 'none') return null;
+  const isCashier = (user.role || '').toLowerCase() === 'cashier';
+  return { zoneId: zs.mode === 'zone' ? zs.zoneId : null, leaderUserId: isCashier ? user.id : null };
+}
+
+// GET /collector-unapplied?status=open|resolved|all — offline field
+// collections the server could not apply (lib/collectorMoney storeUnapplied):
+// money a collector still holds. Same roles and scope as "Collectors holding
+// cash". Newest first, capped.
+router.get('/collector-unapplied', authenticateToken, requireRole(...HOLDINGS_ROLES), async (req, res) => {
+  const status = req.query.status || 'open';
+  if (!['open', 'resolved', 'all'].includes(status)) return res.status(400).json({ error: { message: 'status must be open, resolved or all.', code: 'VALIDATION' } });
+  try {
+    const scope = await collectorMoneyScope(req.user);
+    if (!scope) return res.json({ data: [] });
+    const params = [];
+    const where = [];
+    if (status !== 'all') { params.push(status); where.push(`f.status = $${params.length}`); }
+    const sc = unappliedScopeSql(params, scope);
+    if (sc) where.push(sc);
+    const r = await pool.query(
+      `SELECT f.id, f.collector_user_id, COALESCE(cu.full_name, cu.username) AS collector_name, f.customer_id,
+              COALESCE(fc.business_name, fc.name) AS customer_name, fc.customer_number, f.invoice_id, f.debt_id,
+              f.amount, f.currency, f.method, f.reference_code, f.captured_at, f.reject_code, f.status,
+              f.resolution_note, f.resolved_at, COALESCE(ru.full_name, ru.username) AS resolved_by_name, f.created_at
+       FROM field_collections_unapplied f
+       LEFT JOIN customers fc ON fc.id = f.customer_id
+       LEFT JOIN v2_users cu ON cu.id = f.collector_user_id
+       LEFT JOIN v2_users ru ON ru.id = f.resolved_by
+       ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
+       ORDER BY f.created_at DESC, f.id DESC LIMIT 500`, params);
+    res.json({ data: r.rows.map((x) => ({ ...x, amount: Number(x.amount) })) });
+  } catch (err) {
+    console.error('collector-unapplied list failed:', err && err.message);
+    res.status(500).json({ error: { message: 'Failed to load unapplied field collections.', code: 'INTERNAL' } });
+  }
+});
+
+// PUT /collector-unapplied/:id/resolve { note } — admin, or a cashier whose
+// scope covers it (his Sub Zone / Group). A note is required ("applied
+// manually to invoice INV-…", "returned to the customer", ...). One-shot,
+// row-locked, audited. Resolving records nothing financial by itself: any
+// manual application is a separate, normal Billing payment.
+const RESOLVE_UNAPPLIED_ROLES = ['admin', 'cashier'];
+router.put('/collector-unapplied/:id/resolve', authenticateToken, requireRole(...RESOLVE_UNAPPLIED_ROLES), async (req, res) => {
+  const id = parseStrictId(String(req.params.id));
+  if (id === null) return res.status(400).json({ error: { message: 'Invalid id.', code: 'VALIDATION' } });
+  const note = typeof req.body?.note === 'string' ? req.body.note.trim() : '';
+  if (note.length < 5 || note.length > 500) return res.status(400).json({ error: { message: 'A note of 5-500 characters is required (what was done with this money).', code: 'VALIDATION' } });
+  const client = await pool.connect();
+  try {
+    const scope = await collectorMoneyScope(req.user);
+    await client.query('BEGIN');
+    const params = [id];
+    const where = ['f.id = $1'];
+    if (scope) { const sc = unappliedScopeSql(params, scope); if (sc) where.push(sc); }
+    const row = scope ? (await client.query(
+      `SELECT f.* FROM field_collections_unapplied f LEFT JOIN customers fc ON fc.id = f.customer_id WHERE ${where.join(' AND ')} FOR UPDATE OF f`, params)).rows[0] : null;
+    if (!row) { await client.query('ROLLBACK'); return res.status(404).json({ error: { message: 'Not found.', code: 'NOT_FOUND' } }); }
+    if (row.status !== 'open') { await client.query('ROLLBACK'); return res.status(409).json({ error: { message: 'This item is already resolved.', code: 'CONFLICT' } }); }
+    const upd = (await client.query(
+      `UPDATE field_collections_unapplied SET status = 'resolved', resolved_by = $2, resolved_at = NOW(), resolution_note = $3 WHERE id = $1 RETURNING *`,
+      [id, req.user.id, note])).rows[0];
+    await client.query('COMMIT');
+    await logAudit({ actorId: req.user.id, actorUsername: req.user.username, action: 'collector.unapplied_resolved', entityType: 'field_collection_unapplied', entityId: id, before: row, after: upd })
+      .catch((e) => console.error('unapplied resolve audit failed:', e && e.message));
+    res.json({ data: { ...upd, amount: Number(upd.amount) } });
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    console.error('collector-unapplied resolve failed:', err && err.message);
+    res.status(500).json({ error: { message: 'Failed to resolve the item.', code: 'INTERNAL' } });
+  } finally {
+    client.release();
   }
 });
 

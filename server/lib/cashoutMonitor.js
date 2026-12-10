@@ -2,7 +2,11 @@
 //  1. a cashout still pending more than 24 h after it was created;
 //  2. a cashier holding payments (since Cashout V2 went live) not covered by
 //     any live cashout whose oldest is more than 2 days old;
-//  3. a deposit not verified by an admin within 24 h.
+//  3. a deposit not verified by an admin within 24 h;
+//  4. (collector money chain) a collector whose manually recorded field
+//     eDahab / ZAAD has stayed unconfirmed (no cashout has checked it
+//     against the merchant statement) for more than 24 h — also sent to the
+//     cashiers / Group leaders of that collector's Sub Zones.
 // Rows older than 60 days are pruned from cashout_alerts_sent.
 // Recipients: active admins + active heads of cashiers. Each item alerts at
 // most once per company-local day (cashout_alerts_sent), so the hourly tick
@@ -10,11 +14,21 @@
 // checkOnce itself and unit-tests planCashoutAlerts).
 const { pool } = require('../db');
 const { createStaffNotification, logNotificationFailure } = require('./staffNotifications');
-const { listUncoveredPayments, planCashoutAlerts, PENDING_OVERDUE_HOURS } = require('./cashoutCalculations');
+const { listUncoveredPayments, planCashoutAlerts, PENDING_OVERDUE_HOURS, listStaleFieldUnverified } = require('./cashoutCalculations');
+const FIELD_UNVERIFIED_HOURS = 24;
 const { getTimezone, localParts } = require('./autoBilling');
 
 async function recipients(client = pool) {
   const r = await client.query(`SELECT id FROM v2_users WHERE is_active = TRUE AND role IN ('admin', 'head_of_cashiers') ORDER BY id`);
+  return r.rows.map((x) => x.id);
+}
+
+// Cashiers / Group leaders of a collector's Sub Zones (active users).
+async function collectorLeaders(collectorUserId, client = pool) {
+  const r = await client.query(
+    `SELECT DISTINCT u.id FROM v2_users u WHERE u.is_active = TRUE AND u.id IN (
+       SELECT r.cashier_user_id FROM routes r WHERE r.collector_user_id = $1
+       UNION SELECT g.leader_user_id FROM groups g JOIN routes r2 ON r2.group_id = g.id WHERE r2.collector_user_id = $1)`, [collectorUserId]);
   return r.rows.map((x) => x.id);
 }
 
@@ -35,6 +49,14 @@ function payloadFor(alert) {
       eventType: 'cashout.deposit_unverified', entityType: 'cashout', entityId: alert.cashout_id,
       title: `Deposit on ${alert.cashout_number} not verified for ${alert.hours} h`,
       body: `A deposit recorded on cashout ${alert.cashout_number} is still waiting for an admin to verify it.`,
+    };
+  }
+  if (alert.kind === 'field_unverified_stale') {
+    const amt = ['USD', 'SLSH'].filter((c) => alert.amounts[c] > 0).map((c) => (c === 'SLSH' ? `${Math.round(alert.amounts[c]).toLocaleString('en-US')} SLSH` : `$${alert.amounts[c].toFixed(2)}`)).join(' + ');
+    return {
+      eventType: 'collector.electronic_unconfirmed', entityType: 'collector', entityId: alert.ref_id,
+      title: `${alert.name}: field eDahab / ZAAD unconfirmed for over ${FIELD_UNVERIFIED_HOURS} h`,
+      body: `${alert.count} manually recorded eDahab / ZAAD payment(s) by collector ${alert.name} (${amt}) have not been checked against the merchant statement yet. Confirm them at the collector's cashout.`,
     };
   }
   if (alert.kind === 'pending_overdue') {
@@ -64,12 +86,17 @@ async function checkOnce(now = new Date()) {
   const sentRows = (await pool.query('SELECT kind, ref_id FROM cashout_alerts_sent WHERE for_date = $1', [today])).rows;
   const sentKeys = new Set(sentRows.map((r) => `${r.kind}:${r.ref_id}:${today}`));
   const plan = planCashoutAlerts({ pending, uncovered, deposits, sentKeys, now, today });
+  for (const f of await listStaleFieldUnverified({ hours: FIELD_UNVERIFIED_HOURS })) {
+    if (sentKeys.has(`field_unverified_stale:${f.collector_id}:${today}`)) continue;
+    plan.push({ key: `field_unverified_stale:${f.collector_id}:${today}`, kind: 'field_unverified_stale', ref_id: f.collector_id, name: f.name, count: f.count, amounts: f.amounts });
+  }
   const to = await recipients();
   let sent = 0;
   for (const alert of plan) {
     if (!(await claim(alert, today))) continue;
     let delivered = 0;
-    for (const id of to) {
+    const extra = alert.kind === 'field_unverified_stale' ? await collectorLeaders(alert.ref_id) : [];
+    for (const id of [...new Set([...to, ...extra])]) {
       try { await createStaffNotification({ recipientId: id, ...payloadFor(alert) }); delivered += 1; } catch (e) { logNotificationFailure(alert.kind, e); }
     }
     // Nothing delivered: free the slot so the next hourly run retries.

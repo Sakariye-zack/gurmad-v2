@@ -665,14 +665,17 @@ async function runStaffZaadRequest(res, user, { invoiceId, viaDebtId = null, pho
     // Read-only pre-check — not the authoritative guard, just avoids pinging
     // WAAFI/the customer for a request certain to be rejected anyway.
     const invRes = await pool.query('SELECT * FROM invoices WHERE id = $1', [invoiceId]);
+    // accessCheck (collector route) runs FIRST, also for a missing invoice,
+    // so a caller learns nothing about ids that are not his.
+    if (accessCheck) {
+      const denied = await accessCheck(invRes.rows[0] || null);
+      if (denied) return res.status(denied.status).json({ error: { message: denied.message, code: denied.code } });
+    }
     if (invRes.rows.length === 0) return res.status(404).json({ error: { message: 'Invoice not found.', code: 'NOT_FOUND' } });
     const invoice = invRes.rows[0];
     if (invoice.status === 'voided') return res.status(409).json({ error: { message: 'Cannot record a payment against a voided invoice.', code: 'CONFLICT' } });
     const custRes = await pool.query('SELECT zone_id, customer_number FROM customers WHERE id = $1', [invoice.customer_id]);
-    if (accessCheck) {
-      const denied = await accessCheck(invoice);
-      if (denied) return res.status(denied.status).json({ error: { message: denied.message, code: denied.code } });
-    } else {
+    if (!accessCheck) {
       const myZoneId = await resolveUserZoneId(user);
       if (myZoneId !== null && custRes.rows[0]?.zone_id !== myZoneId) {
         return res.status(403).json({ error: { message: 'You do not have access to this invoice.', code: 'FORBIDDEN' } });
