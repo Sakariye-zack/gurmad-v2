@@ -265,4 +265,4 @@ async function withdrawDispute(user, id) {
   return { ok: true, data: shapeForCollector(updated) };
 }
 
-module.exports = { districtApprovers, listForCollector, acknowledge, dispute, withdrawDispute, shapeForCollector, NOTE_MIN, NOTE_MAX };
+module.exports = { auditTx, isExactlyBalanced, totalsMatch, districtApprovers, listForCollector, acknowledge, dispute, withdrawDispute, shapeForCollector, NOTE_MIN, NOTE_MAX };

@@ -212,7 +212,16 @@ function cashoutV2Sections(cashout, extras) {
     if (b.debt && b.debt.count > 0) {
       out.push(new Paragraph({ spacing: { before: 80 }, children: [new TextRun({ text: `Debt-marked payments (no money received): ${b.debt.count} · ${[b.debt.USD ? money(b.debt.USD, 'USD') : null, b.debt.SLSH ? money(b.debt.SLSH, 'SLSH') : null].filter(Boolean).join(' + ')}`, size: 17, color: MUTED, italics: true })] }));
     }
-    if (b.control) {
+    const hi = b.handed_in;
+    if (hi && hi.items && hi.items.length) {
+      out.push(sectionTitle('Handed-in cash (level-1 handovers)'));
+      out.push(gridTable(['Handover', 'Collector', 'USD', 'SLSH'],
+        hi.items.map((i) => [i.cashout_number, i.collector_name || '—',
+          money(['cash', 'zaad', 'edahab'].reduce((a, m) => a + Number(i.lines.USD[m] || 0), 0), 'USD'),
+          money(['cash', 'zaad', 'edahab'].reduce((a, m) => a + Number(i.lines.SLSH[m] || 0), 0), 'SLSH')]), [25, 35, 20, 20]));
+      out.push(new Paragraph({ spacing: { before: 60 }, children: [new TextRun({ text: `Total handed in: ${money(hi.totals.USD.total, 'USD')} + ${money(hi.totals.SLSH.total, 'SLSH')} (${money(hi.usd_total)} USD equivalent)`, size: 17, bold: true })] }));
+    }
+    if (b.control && !extras.hide_controls) {
       out.push(new Paragraph({ spacing: { before: 80 }, children: [new TextRun({ text: `Result: ${String(b.control.status).toUpperCase()} · tolerance ${money(b.control.tolerance_usd)} · admin threshold ${money(b.control.admin_threshold_usd)}${cashout.needs_admin ? ' · REQUIRES ADMIN APPROVAL' : ''}`, size: 17, bold: true, color: cashout.needs_admin ? 'B91C1C' : INK })] }));
     }
     if (b.rate) out.push(new Paragraph({ children: [new TextRun({ text: `Exchange rate used for the SLSH difference: 1 USD = ${Number(b.rate).toLocaleString('en-US')} SLSH`, size: 16, color: MUTED, italics: true })] }));
@@ -257,7 +266,7 @@ function cashoutV2Sections(cashout, extras) {
       out.push(new Paragraph({ children: [new TextRun({ text: 'No merchant statement file attached.', size: 17, bold: true, color: 'B91C1C' })] }));
     }
   }
-  if (cashout.status === 'approved') {
+  if (cashout.status === 'approved' && !extras.hide_deposit) {
     out.push(sectionTitle('Deposit'));
     const req = extras.deposit_required || { USD: 0, SLSH: 0 };
     const dep = extras.deposited || { USD: 0, SLSH: 0 };
@@ -329,7 +338,7 @@ async function buildCashoutDocx(cashout, recon, shortage = null, extras = {}) {
     sectionTitle('Accountability'),
     // Names come from the route's joins; fall back to the id only if a
     // user account was since deleted, never silently blank.
-    kvTable(Number(cashout.level) === 1 ? level1Accountability(cashout) : [
+    kvTable(Number(cashout.level) === 1 ? level1Accountability(cashout) : cashout.dual_control ? level2Accountability(cashout) : [
       ['Cashier', cashout.cashier_name || `#${cashout.cashier_id}`],
       ['Head of Cashiers', cashout.head_of_cashiers_name || `#${cashout.head_of_cashiers_id}`],
       ['Prepared by', cashout.created_by_name || `#${cashout.created_by}`],
@@ -339,7 +348,9 @@ async function buildCashoutDocx(cashout, recon, shortage = null, extras = {}) {
     new Table({
       width: { size: 100, type: WidthType.PERCENTAGE }, borders: NO_BORDERS,
       rows: [new TableRow({ children: [
-        signatureCell('Cashier Signature'), signatureCell('Head of Cashiers Signature'), signatureCell('Collector Acknowledgement'),
+        ...(cashout.dual_control
+          ? [signatureCell('Cashier Signature'), signatureCell('Finance Officer (counted)'), signatureCell('Second Finance Officer')]
+          : [signatureCell('Cashier Signature'), signatureCell('Head of Cashiers Signature'), signatureCell('Collector Acknowledgement')]),
       ] })],
     }),
     ...footer(branding, `System-generated cashout document · ${cashout.cashout_number}`),
@@ -370,6 +381,32 @@ function level1Accountability(c) {
     ['Received by (cashier)', c.receiver_name || `#${c.receiver_user_id}`],
     ['Counted by', c.head_of_cashiers_name || `#${c.head_of_cashiers_id}`],
     ['Collector acknowledgement', ack],
+    ['Approved', approved],
+  ];
+}
+
+// Level-2 dual control (phase 3): the cashier who handed the money over, the
+// finance officer who counted it, the cashier's acknowledgement, the second
+// finance officer's confirmation and how it was approved.
+function level2Accountability(c) {
+  const ack = {
+    pending: 'Waiting for the cashier', acknowledged: `Confirmed by ${c.acknowledged_by_name || `#${c.acknowledged_by}`} · ${fmtWhen(c.acknowledged_at)}`,
+    disputed: `Disputed · ${fmtWhen(c.disputed_at)}${c.dispute_note ? ` — "${c.dispute_note}"` : ''}`,
+  }[c.ack_status] || c.ack_status;
+  const second = c.second_confirmer_id
+    ? `${c.second_confirmer_name || `#${c.second_confirmer_id}`} · ${fmtWhen(c.second_confirmed_at)}${c.second_confirm_note ? ` — "${c.second_confirm_note}"` : ''}`
+    : (c.dual_override_reason ? `Skipped by an admin (override: ${c.dual_override_reason})` : 'Waiting for the second finance officer');
+  let approved = 'Not yet approved';
+  if (c.status === 'approved') {
+    approved = c.auto_approved ? `Automatically on both confirmations · ${fmtWhen(c.approved_at)}`
+      : `${c.approved_by_name || `#${c.approved_by}`} · ${fmtWhen(c.approved_at)}${c.ack_override_reason ? ` (acknowledgement override: ${c.ack_override_reason})` : ''}`;
+  }
+  return [
+    ['Level', 'Level 2 — cashier to Head of Finance'],
+    ['Cashier (handed over)', c.cashier_name || `#${c.cashier_id}`],
+    ['Counted by (first finance officer)', c.head_of_cashiers_name || `#${c.head_of_cashiers_id}`],
+    ['Cashier acknowledgement', ack],
+    ['Second finance confirmation', second],
     ['Approved', approved],
   ];
 }

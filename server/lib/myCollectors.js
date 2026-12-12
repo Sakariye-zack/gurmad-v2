@@ -201,7 +201,14 @@ async function cashierHandoverSummary(receiverId, client = pool) {
     }
   }
   for (const t of [hold, pending]) for (const cur of ['USD', 'SLSH']) for (const k of Object.keys(t[cur])) t[cur][k] = r2(t[cur][k]);
-  return { level: 1, ...counts, cash_i_hold: hold, pending_receipts: pending };
+  // Phase 3: what he hands to Finance (his dual-control level-2 cashouts).
+  const handingOver = (await client.query(
+    `SELECT COUNT(*) FILTER (WHERE status = 'pending' AND ack_status = 'pending')::int AS awaiting_my_confirmation,
+            COUNT(*) FILTER (WHERE status = 'pending' AND ack_status = 'acknowledged' AND second_confirmer_id IS NULL)::int AS awaiting_second_confirmation,
+            COUNT(*) FILTER (WHERE status = 'pending' AND ack_status = 'disputed')::int AS disputed,
+            COUNT(*) FILTER (WHERE status = 'approved')::int AS approved
+     FROM cashouts WHERE level = 2 AND dual_control AND cashier_id = $1`, [receiverId])).rows[0];
+  return { level: 1, ...counts, cash_i_hold: hold, pending_receipts: pending, handing_over: handingOver };
 }
 
 module.exports = { buildMyCollectors, cashierHandoverSummary };
