@@ -11,6 +11,7 @@ import { useI18n } from '../../i18n/I18nContext.jsx';
 import { fmtDateTime } from './financeUtils.js';
 import { CURRENCIES, METHODS, fmtMoney, fmtDiff, toLocalInput, localInputToIso, notesTotal } from './cashoutUtils.js';
 import CashoutAssignmentCard from './CashoutAssignmentCard.jsx';
+import { HandedInList } from './HandoverBits.jsx';
 import './cashout.css';
 
 const emptyCount = () => ({ mode: 'notes', notes: {}, total: '', remark: '' });
@@ -266,6 +267,17 @@ function CashoutForm({ onClose, prefill }) {
           </div>
           {p.breakdown.debt?.count > 0 && <div className="co-note">{t('co2.debtNote', undefined, { n: p.breakdown.debt.count })}</div>}
 
+          {level === 2 && (
+            <div className="co-stmt" role="group" aria-label={t('ho2.form.handedInTitle')}>
+              <div className="co-stmt-head"><strong>{t('ho2.form.handedInTitle')} <span className="co-muted">({p.handed_in?.items?.length || 0})</span></strong></div>
+              <div style={{ padding: '0 12px 10px' }}>
+                {p.handed_in?.items?.length > 0
+                  ? (<><div className="co-note" style={{ marginBottom: '6px' }}>{t('ho2.form.handedInHint')}</div><HandedInList handedIn={p.handed_in} compact /></>)
+                  : <div className="co-note">{t('ho2.form.handedInNone')}</div>}
+              </div>
+            </div>
+          )}
+
           {level === 1 && unappliedItems.length > 0 && (
             <UnappliedReceive items={unappliedItems} received={receivedIds} onToggle={toggleReceived} />
           )}
@@ -307,6 +319,7 @@ function CashoutForm({ onClose, prefill }) {
           <span>{t('fin.remarks_optional')}</span>
           <input className="co-input" value={remarks} onChange={(e) => setRemarks(e.target.value)} />
         </label>
+        {level === 2 && <div className="co-note">{t('ho2.form.secondHint')}</div>}
         {error && <span className="co-err">{error}</span>}
       </form>
     </Modal>

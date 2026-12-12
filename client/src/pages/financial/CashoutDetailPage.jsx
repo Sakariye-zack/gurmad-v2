@@ -11,7 +11,7 @@ import { useAuth } from '../../auth/AuthContext.jsx';
 import { apiClient } from '../../lib/apiClient.js';
 import {
   useCashout, useApproveCashout, useRejectCashout, useVoidCashout, useUploadAttachment, useResolveShortage, useVoidAttachment,
-  useCashoutTransactions, useCashoutMeta, useRecordDeposit, useChangeDeposit,
+  useCashoutTransactions, useCashoutMeta, useRecordDeposit, useChangeDeposit, useAcknowledgeLevel2, useDisputeLevel2, useSecondConfirm,
 } from '../../hooks/useCashouts.js';
 import { useI18n } from '../../i18n/I18nContext.jsx';
 import { fmtDate, fmtDateTime } from './financeUtils.js';
@@ -19,7 +19,7 @@ import { CURRENCIES, METHODS, fmtMoney, fmtDiff, fmtPair, varianceOf } from './c
 import { StatusChip, DepositChip, VarianceChip, NeedsAdminChip, Person, Chip } from './CashoutBits.jsx';
 import CashoutDocument from './CashoutDocument.jsx';
 import CashoutAssignmentCard from './CashoutAssignmentCard.jsx';
-import { HandoverCard, LevelChip, AckChip, isLevel1 } from './HandoverBits.jsx';
+import { HandoverCard, Level2Card, LevelChip, AckChip, isLevel1, isDual } from './HandoverBits.jsx';
 import './cashout.css';
 
 const DOC_TYPE_LABELS = {
@@ -38,8 +38,12 @@ export default function CashoutDetailPage() {
   const approveMut = useApproveCashout(id);
   const rejectMut = useRejectCashout(id);
   const voidMut = useVoidCashout(id);
-  const [modal, setModal] = useState(null); // reject | void | upload | statement | preview | transactions | deposit | resolve | ackOverride
+  const ackMut = useAcknowledgeLevel2(id);
+  const disputeMut = useDisputeLevel2(id);
+  const secondMut = useSecondConfirm(id);
+  const [modal, setModal] = useState(null); // reject | void | upload | statement | preview | transactions | deposit | resolve | ackOverride | dualOverride | second | ack2 | dispute2
   const [reason, setReason] = useState('');
+  const [dualReason, setDualReason] = useState('');
   const [downloading, setDownloading] = useState(false);
   const cashout = data?.data;
 
@@ -56,9 +60,17 @@ export default function CashoutDetailPage() {
   const isReceiver = level1 && !!user && cashout.receiver_user_id === user.id;
   const canUploadDocs = canPrepare || isReceiver;
   const hasSigned = (cashout.attachments || []).some((a) => a.document_type === 'signed_cashout_form');
-  const ackMissing = level1 && cashout.ack_status !== 'acknowledged';
+  // Phase 3 dual control: the cashier's acknowledgement + a second finance
+  // officer's confirmation replace the signed paper form.
+  const dual = isDual(cashout);
+  const isSubjectCashier = dual && role === 'cashier' && !!user && cashout.cashier_id === user.id;
+  const secondMissing = dual && !cashout.second_confirmer_id;
+  const canSecondConfirm = dual && canPrepare && cashout.status === 'pending' && secondMissing && cashout.ack_status !== 'disputed'
+    && !!user && ![cashout.created_by, cashout.head_of_cashiers_id, cashout.cashier_id].includes(user.id);
+  const ackMissing = (level1 || dual) && cashout.ack_status !== 'acknowledged';
   const v = varianceOf(cashout);
-  const open = (m) => { setReason(''); setModal(m); };
+  const open = (m) => { setReason(''); setDualReason(''); setModal(m); };
+  const countedTotals = { USD: Number(cashout.breakdown?.totals?.USD?.actual || 0), SLSH: Number(cashout.breakdown?.totals?.SLSH?.actual || 0) };
 
   // Why the approve button would be refused — shown before the user tries.
   const blockers = [];
@@ -68,8 +80,9 @@ export default function CashoutDetailPage() {
   if (cashout.status === 'pending') {
     // Level 1: the collector's acknowledgement replaces the signed form;
     // without it the approver must give a reason (separate button).
-    if (!level1 && !hasSigned) blockers.push(t('co2.blk.signed'));
-    if (ackMissing) blockers.push(cashout.ack_status === 'disputed' ? t('ho.blk.disputed') : t('ho.blk.waiting'));
+    if (!level1 && !dual && !hasSigned) blockers.push(t('co2.blk.signed'));
+    if (ackMissing) blockers.push(dual ? (cashout.ack_status === 'disputed' ? t('ho2.blk.disputed') : t('ho2.blk.ack')) : (cashout.ack_status === 'disputed' ? t('ho.blk.disputed') : t('ho.blk.waiting')));
+    if (secondMissing) blockers.push(t('ho2.blk.second'));
     if (statementMissing) blockers.push(t('rf.stmt.blocker'));
     if (cashout.needs_admin && !isAdmin) blockers.push(t('co2.blk.admin'));
     if (user && (cashout.created_by === user.id || cashout.head_of_cashiers_id === user.id || cashout.receiver_user_id === user.id)) blockers.push(t('co2.blk.preparer'));
@@ -77,7 +90,13 @@ export default function CashoutDetailPage() {
   }
   // Level 1 without acknowledgement: approve WITH a reason is offered when
   // that is the only thing in the way (every other rule still applies).
-  const ackOverrideAvailable = ackMissing && blockers.length === 1;
+  const ackOverrideAvailable = level1 && ackMissing && blockers.length === 1;
+  // Dual control: approve with a reason when only the confirmations are
+  // missing; the second confirmation can be skipped by an admin only, and a
+  // disputed cashout is resolved by an admin only.
+  const dualMissingCount = (ackMissing ? 1 : 0) + (secondMissing ? 1 : 0);
+  const dualOverrideAvailable = dual && dualMissingCount > 0 && blockers.length === dualMissingCount
+    && (isAdmin || (!secondMissing && cashout.ack_status !== 'disputed'));
 
   async function handleDownloadDocx() {
     setDownloading(true);
@@ -100,6 +119,28 @@ export default function CashoutDetailPage() {
   async function handleAckOverrideApprove() {
     if (reason.trim().length < 10) { toast.error(t('ho.override.short')); return; }
     try { await approveMut.mutateAsync({ ackReason: reason.trim() }); toast.success(t('fin.cashout_approved')); setModal(null); }
+    catch (err) { toast.error(err.message || t('common.somethingWrong')); }
+  }
+  async function handleDualOverrideApprove() {
+    if ((ackMissing && reason.trim().length < 10) || (secondMissing && dualReason.trim().length < 10)) { toast.error(t('ho2.override.short')); return; }
+    try {
+      await approveMut.mutateAsync({ ...(ackMissing ? { ackReason: reason.trim() } : {}), ...(secondMissing ? { dualReason: dualReason.trim() } : {}) });
+      toast.success(t('fin.cashout_approved')); setModal(null);
+    } catch (err) { toast.error(err.message || t('common.somethingWrong')); }
+  }
+  async function handleSecondConfirm() {
+    try {
+      const r = await secondMut.mutateAsync({ totals: countedTotals, note: reason.trim() });
+      toast.success(r?.data?.auto_approved ? t('ho2.second.doneAuto') : t('ho2.second.done')); setModal(null);
+    } catch (err) { toast.error(err.message || t('common.somethingWrong')); }
+  }
+  async function handleAck2() {
+    try { await ackMut.mutateAsync(countedTotals); toast.success(t('ho2.cashier.confirmed')); setModal(null); }
+    catch (err) { toast.error(err.message || t('common.somethingWrong')); }
+  }
+  async function handleDispute2() {
+    if (reason.trim().length < 5) { toast.error(t('ho.err.validation')); return; }
+    try { await disputeMut.mutateAsync(reason.trim()); toast.success(t('ho2.cashier.disputed')); setModal(null); }
     catch (err) { toast.error(err.message || t('common.somethingWrong')); }
   }
   async function handleReject() {
@@ -161,6 +202,9 @@ export default function CashoutDetailPage() {
                 {ackOverrideAvailable && (
                   <Button variant="secondary" icon={ShieldCheck} onClick={() => open('ackOverride')}>{t('ho.override.button')}</Button>
                 )}
+                {dualOverrideAvailable && (
+                  <Button variant="secondary" icon={ShieldCheck} onClick={() => open('dualOverride')}>{t('ho2.override.button')}</Button>
+                )}
                 <Button variant="secondary" icon={XCircle} onClick={() => open('reject')}>{t('fin.reject')}</Button>
               </div>
               {cashout.statement_required && (
@@ -172,6 +216,24 @@ export default function CashoutDetailPage() {
               )}
             </div>
           </RoleGate>
+        )}
+        {canSecondConfirm && (
+          <div className="co-actgroup">
+            <span>{t('ho2.card.second')}</span>
+            <div className="btns"><Button icon={ShieldCheck} onClick={() => open('second')}>{t('ho2.second.button')}</Button></div>
+          </div>
+        )}
+        {dual && cashout.status === 'pending' && secondMissing && canPrepare && !canSecondConfirm && user && [cashout.created_by, cashout.head_of_cashiers_id].includes(user.id) && (
+          <div className="co-actgroup"><span className="co-note">{t('ho2.second.notYou')}</span></div>
+        )}
+        {isSubjectCashier && cashout.status === 'pending' && cashout.ack_status === 'pending' && (
+          <div className="co-actgroup">
+            <span>{t('ho2.card.cashierAnswer')}</span>
+            <div className="btns">
+              <Button icon={CheckCircle2} onClick={() => open('ack2')}>{t('ho2.cashier.confirm')}</Button>
+              <Button variant="danger" icon={XCircle} onClick={() => open('dispute2')}>{t('ho2.cashier.dispute')}</Button>
+            </div>
+          </div>
         )}
         {canDeposit && (
           <div className="co-actgroup">
@@ -188,7 +250,7 @@ export default function CashoutDetailPage() {
         {canUploadDocs && (
           <div className="co-actgroup">
             <span>{t('co2.act.documents')}</span>
-            <div className="btns"><Button variant="secondary" icon={Upload} onClick={() => open('upload')}>{level1 ? t('ho.uploadEvidence') : t('fin.upload_signed_copy')}</Button></div>
+            <div className="btns"><Button variant="secondary" icon={Upload} onClick={() => open('upload')}>{level1 || dual ? t('ho.uploadEvidence') : t('fin.upload_signed_copy')}</Button></div>
           </div>
         )}
         {isReceiver && cashout.status === 'pending' && cashout.ack_status === 'pending' && (
@@ -216,11 +278,12 @@ export default function CashoutDetailPage() {
       <div className="co-layout">
         <div className="co-main">
           <HandoverCard cashout={cashout} />
+          <Level2Card cashout={cashout} />
           <BreakdownCard cashout={cashout} onViewTransactions={() => open('transactions')} />
           <ElectronicCard cashout={cashout} />
           {cashout.assignment_snapshot && <CashoutAssignmentCard data={cashout.assignment_snapshot} snapshot />}
           <CountCard cashout={cashout} />
-          {cashout.status === 'approved' && !level1 && <DepositsCard cashout={cashout} isAdmin={isAdmin} userId={user?.id} />}
+          {cashout.status === 'approved' && !level1 && role !== 'cashier' && <DepositsCard cashout={cashout} isAdmin={isAdmin} userId={user?.id} />}
         </div>
         <div className="co-side">
           <ShortageCard cashout={cashout} />
@@ -228,7 +291,7 @@ export default function CashoutDetailPage() {
             canUpload={level1
               // Level 1: the statement must be independent — never the collector, the receiving cashier or whoever prepared / counted it.
               ? (isAdmin || role === 'gudoomiye' || role === 'head_of_cashiers') && !!user && ![cashout.cashier_id, cashout.receiver_user_id, cashout.created_by, cashout.head_of_cashiers_id].includes(user.id)
-              : (isAdmin || role === 'gudoomiye' || role === 'head_of_cashiers') && !!user && user.id !== cashout.cashier_id && user.id !== cashout.head_of_cashiers_id}
+              : (isAdmin || role === 'gudoomiye' || role === 'head_of_cashiers') && !!user && user.id !== cashout.cashier_id && user.id !== cashout.head_of_cashiers_id && user.id !== cashout.created_by}
             onUpload={() => open('statement')} />
           <AttachmentsCard cashout={cashout} />
           <TimelineCard cashout={cashout} />
@@ -268,7 +331,37 @@ export default function CashoutDetailPage() {
           <textarea id="ho-override-reason" className="co-input" rows={3} maxLength={1000} value={reason} onChange={(e) => setReason(e.target.value)} style={{ width: '100%', boxSizing: 'border-box' }} />
           {reason.trim().length > 0 && reason.trim().length < 10 && <div className="co-warn" style={{ marginTop: '4px', fontSize: '12px' }}>{t('ho.override.short')}</div>}
         </div>} />
-      {modal === 'upload' && <UploadAttachmentModal onClose={() => setModal(null)} cashoutId={id} initialType={level1 ? 'cash_handover_evidence' : 'signed_cashout_form'} />}
+      <ConfirmDialog open={modal === 'dualOverride'} onClose={() => setModal(null)} onConfirm={handleDualOverrideApprove} title={t('ho2.override.title')} danger
+        confirmLabel={t('ho2.override.confirm')} isLoading={approveMut.isPending}
+        message={<div>
+          <p style={{ margin: '0 0 8px' }}>{t('ho2.override.body')}</p>
+          {ackMissing && (<>
+            <label htmlFor="ho2-ack-reason" className="co-note" style={{ fontWeight: 700 }}>{t('ho2.override.ackReason')}</label>
+            <textarea id="ho2-ack-reason" className="co-input" rows={2} maxLength={1000} value={reason} onChange={(e) => setReason(e.target.value)} style={{ width: '100%', boxSizing: 'border-box', marginBottom: '8px' }} />
+          </>)}
+          {secondMissing && (<>
+            <label htmlFor="ho2-dual-reason" className="co-note" style={{ fontWeight: 700 }}>{t('ho2.override.dualReason')}</label>
+            <textarea id="ho2-dual-reason" className="co-input" rows={2} maxLength={1000} value={dualReason} onChange={(e) => setDualReason(e.target.value)} style={{ width: '100%', boxSizing: 'border-box' }} />
+          </>)}
+        </div>} />
+      <ConfirmDialog open={modal === 'second'} onClose={() => setModal(null)} onConfirm={handleSecondConfirm} title={t('ho2.second.title')}
+        confirmLabel={t('ho2.second.yes')} isLoading={secondMut.isPending}
+        message={<div>
+          <p style={{ margin: '0 0 8px' }}>{t('ho2.second.body', undefined, { amt: fmtPair(countedTotals, fmtMoney(0, 'USD')), name: cashout.cashier_name || `#${cashout.cashier_id}` })}</p>
+          <label htmlFor="ho2-second-note" className="co-note" style={{ fontWeight: 700 }}>{t('ho2.second.note')}</label>
+          <textarea id="ho2-second-note" className="co-input" rows={2} maxLength={500} value={reason} onChange={(e) => setReason(e.target.value)} style={{ width: '100%', boxSizing: 'border-box' }} />
+        </div>} />
+      <ConfirmDialog open={modal === 'ack2'} onClose={() => setModal(null)} onConfirm={handleAck2} title={t('ho2.cashier.confirmTitle')}
+        confirmLabel={t('ho2.cashier.confirmYes')} isLoading={ackMut.isPending}
+        message={<p style={{ margin: 0 }}>{t('ho2.cashier.confirmBody', undefined, { amt: fmtPair(countedTotals, fmtMoney(0, 'USD')) })}</p>} />
+      <ConfirmDialog open={modal === 'dispute2'} onClose={() => setModal(null)} onConfirm={handleDispute2} title={t('ho2.cashier.disputeTitle')} danger
+        confirmLabel={t('ho2.cashier.disputeYes')} isLoading={disputeMut.isPending}
+        message={<div>
+          <p style={{ margin: '0 0 8px' }}>{t('ho2.cashier.disputeBody')}</p>
+          <label htmlFor="ho2-dispute-note" className="co-note" style={{ fontWeight: 700 }}>{t('ho2.cashier.disputeNote')}</label>
+          <textarea id="ho2-dispute-note" className="co-input" rows={3} maxLength={500} value={reason} onChange={(e) => setReason(e.target.value)} style={{ width: '100%', boxSizing: 'border-box' }} />
+        </div>} />
+      {modal === 'upload' && <UploadAttachmentModal onClose={() => setModal(null)} cashoutId={id} initialType={level1 || dual ? 'cash_handover_evidence' : 'signed_cashout_form'} />}
       {modal === 'statement' && <UploadAttachmentModal onClose={() => setModal(null)} cashoutId={id} initialType="merchant_statement" />}
       {modal === 'deposit' && <RecordDepositModal onClose={() => setModal(null)} cashout={cashout} />}
       {modal === 'resolve' && <ResolveShortageModal onClose={() => setModal(null)} cashoutId={id} shortage={cashout.shortage_record} />}
@@ -283,6 +376,18 @@ function Stepper({ cashout }) {
   const steps = [{ key: 'created', label: t('co2.step.created'), when: cashout.created_at, state: 'done' }];
   if (cashout.status === 'rejected' || cashout.status === 'voided') {
     steps.push({ key: cashout.status, label: t(`status.${cashout.status}`), when: cashout.status === 'voided' ? cashout.voided_at : cashout.approved_at, state: 'bad' });
+  } else if (isDual(cashout)) {
+    // Created -> cashier confirms -> second finance confirms -> approved.
+    const approved = cashout.status === 'approved';
+    const acked = cashout.ack_status === 'acknowledged';
+    const second = !!cashout.second_confirmer_id;
+    steps.push({ key: 'ack', label: cashout.ack_status === 'disputed' ? t('ho2.step.cashierDisputed') : t('ho2.step.cashier'), when: acked ? cashout.acknowledged_at : cashout.disputed_at, state: acked ? 'done' : cashout.ack_status === 'disputed' ? 'bad' : 'current' });
+    steps.push({ key: 'second', label: t('ho2.step.second'), when: second ? cashout.second_confirmed_at : null, state: second ? 'done' : 'current' });
+    steps.push({ key: 'approved', label: t('co2.step.approved'), when: approved ? cashout.approved_at : null, state: approved ? 'done' : acked && second ? 'current' : '' });
+    if (approved && cashout.deposit_status !== undefined) {
+      steps.push({ key: 'deposited', label: t('co2.step.deposited'), state: ['deposited', 'verified', 'not_required'].includes(ds) ? 'done' : 'current' });
+      steps.push({ key: 'verified', label: t('co2.step.verified'), state: ds === 'verified' || ds === 'not_required' ? 'done' : ['deposited'].includes(ds) ? 'current' : '' });
+    }
   } else if (isLevel1(cashout)) {
     // Created -> collector confirmed -> approved (a handover is never deposited).
     const approved = cashout.status === 'approved';
@@ -340,6 +445,7 @@ function BreakdownCard({ cashout, onViewTransactions }) {
                             <td>
                               {t(`co2.m.${m}`)}{m !== 'cash' && l.count > 0 && l.auto_verified && <> <ShieldCheck size={12} color="var(--success)" aria-label={t('co2.autoVerified')} /></>}
                               <div className="co-note">{l.count} {t('fin.transactions').toLowerCase()}</div>
+                              {l.handed_in > 0 && <div className="co-note">{t('ho2.method.handedIn')} {fmtMoney(l.handed_in, cur)}</div>}
                               {m !== 'cash' && l.manual_expected > 0 && <div className="co-note">{t('co2.statementLine', undefined, { recorded: fmtMoney(l.manual_expected, cur), confirmed: l.statement_total !== undefined ? fmtMoney(l.statement_total, cur) : '—' })}</div>}
                             </td>
                             <td className="co-money">{fmtMoney(l.expected, cur)}</td>
@@ -601,7 +707,7 @@ function TimelineCard({ cashout }) {
           <ul className="co-timeline">
             {items.map((it) => (
               <li key={it.id} className={TL_BAD.includes(it.action) ? 'bad' : undefined}>
-                <div><strong>{t(`co2.tl.${it.action}`, it.action)}</strong>{it.note ? <span className="co-muted"> — {DOC_TYPE_LABELS[it.note] ? t('fin.doc.' + it.note, DOC_TYPE_LABELS[it.note]) : it.note}</span> : null}</div>
+                <div><strong>{isDual(cashout) ? t(`co2.tl2.${it.action}`, t(`co2.tl.${it.action}`, it.action)) : t(`co2.tl.${it.action}`, it.action)}</strong>{it.note ? <span className="co-muted"> — {DOC_TYPE_LABELS[it.note] ? t('fin.doc.' + it.note, DOC_TYPE_LABELS[it.note]) : it.note}</span> : null}</div>
                 <div className="w">{it.actor || t('co2.system')} · {fmtDateTime(it.at)}</div>
               </li>
             ))}
@@ -620,6 +726,7 @@ function PeopleCard({ cashout }) {
     ...(l1 ? [[t('ho.card.receiver'), cashout.receiver_name || cashout.receiver_username, cashout.receiver_user_id]] : []),
     [l1 ? t('ho.countedBy') : t('fin.head_of_cashiers'), cashout.head_of_cashiers_name || cashout.head_of_cashiers_username, cashout.head_of_cashiers_id],
     [t('fin.prepared_by'), cashout.created_by_name || cashout.created_by_username, cashout.created_by],
+    ...(cashout.second_confirmer_id ? [[t('ho2.card.second'), cashout.second_confirmer_name || cashout.second_confirmer_username, cashout.second_confirmer_id]] : []),
     ...(cashout.approved_by ? [[cashout.status === 'rejected' ? t('co2.rejectedBy') : t('fin.approved_by'), cashout.approved_by_name || cashout.approved_by_username, cashout.approved_by]] : []),
   ];
   return (

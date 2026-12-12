@@ -5,7 +5,7 @@ import { apiClient } from '../lib/apiClient.js';
 // results only — reconciliation/shortage/surplus are always server-computed,
 // never recalculated here (non-negotiable per the approved spec).
 
-const LIST_PARAMS = ['status', 'q', 'zone_id', 'cashier_id', 'date_from', 'date_to', 'deposit_status', 'needs_admin', 'has_shortage', 'level', 'ack_status'];
+const LIST_PARAMS = ['status', 'q', 'zone_id', 'cashier_id', 'date_from', 'date_to', 'deposit_status', 'needs_admin', 'has_shortage', 'level', 'ack_status', 'second_confirm'];
 export function useCashouts(params = {}) {
   const qs = new URLSearchParams();
   for (const k of LIST_PARAMS) if (params[k]) qs.set(k, params[k]);
@@ -120,6 +120,23 @@ function invalidateCashout(qc, id) {
   qc.invalidateQueries({ queryKey: ['v2', 'cashouts'] });
   qc.invalidateQueries({ queryKey: ['v2', 'cashouts', id] });
 }
+// Phase 3 — level 2 dual control. The cashier confirms / disputes what he
+// handed to Finance; the SECOND finance officer confirms the receipt.
+export function useCashiersHolding(enabled = true) {
+  return useQuery({ queryKey: ['v2', 'cashouts', 'cashiers-holding'], queryFn: () => apiClient.get('/v2/cashouts/cashiers-holding'), enabled });
+}
+export function useAcknowledgeLevel2(id) {
+  const qc = useQueryClient();
+  return useMutation({ mutationFn: (totals) => apiClient.post(`/v2/cashouts/${id}/acknowledge-level2`, { totals }), onSuccess: () => invalidateCashout(qc, id) });
+}
+export function useDisputeLevel2(id) {
+  const qc = useQueryClient();
+  return useMutation({ mutationFn: (note) => apiClient.post(`/v2/cashouts/${id}/dispute-level2`, { note }), onSuccess: () => invalidateCashout(qc, id) });
+}
+export function useSecondConfirm(id) {
+  const qc = useQueryClient();
+  return useMutation({ mutationFn: ({ totals, note }) => apiClient.post(`/v2/cashouts/${id}/second-confirm`, { totals, ...(note ? { note } : {}) }), onSuccess: () => invalidateCashout(qc, id) });
+}
 export function useApproveCashout(id) {
   const qc = useQueryClient();
   // overrideReason: admin-only statement-gate override (risk fix 7).
@@ -132,6 +149,7 @@ export function useApproveCashout(id) {
       else if (arg && typeof arg === 'object') {
         if (arg.overrideReason) body.override_reason = arg.overrideReason;
         if (arg.ackReason) body.reason = arg.ackReason;
+        if (arg.dualReason) body.dual_override_reason = arg.dualReason;
       }
       return apiClient.put(`/v2/cashouts/${id}/approve`, body);
     },
