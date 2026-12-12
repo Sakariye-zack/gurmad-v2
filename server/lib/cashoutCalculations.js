@@ -125,7 +125,7 @@ const curOf = (c) => (c === 'SLSH' ? 'SLSH' : 'USD');
 // Transactions / Reports); the cash + electronic buckets of a cashout are
 // exactly the money-received rows of its covered payments. The legacy
 // expected_amount (which also counts debt-marked rows) is unchanged.
-const { bucketForMethod, RECEIVED_SQL } = require('./moneyReceived');
+const { bucketForMethod, RECEIVED_SQL, PAYMENT_CUSTOMER_FROM } = require('./moneyReceived');
 
 async function getCashoutControls(client = pool) {
   const r = await client.query('SELECT cashout_tolerance_usd, cashout_admin_threshold_usd FROM company_settings WHERE id = 1');
@@ -507,6 +507,9 @@ function computeDepositStatus(required, deposits) {
 // (a USD equivalent) is present — that amount in SLSH at the exchange rate in
 // force when the cashout was created (`legacySlshRate`). Pure.
 function requiredDeposit(cashout, legacySlshRate = null) {
+  // A level-1 collector handover never goes to a deposit account: the cash
+  // stays with the receiving cashier until his own level-2 cashout.
+  if (Number(cashout.level) === 1) return { USD: 0, SLSH: 0, legacy: false, not_applicable: true };
   if (cashout.deposit_exempt) return { USD: 0, SLSH: 0, legacy: true, exempt: true };
   const b = cashout.breakdown;
   if (b && b.mode === 'counted' && b.currencies) {
@@ -519,6 +522,14 @@ function requiredDeposit(cashout, legacySlshRate = null) {
     else out.slsh_unvalued = true;
   }
   return out;
+}
+
+// True when the cashout holds manually recorded ZAAD/eDahab money, i.e. a
+// merchant statement should back it (the approval statement gate). Pure.
+function needsStatement(cashout) {
+  const c = cashout.breakdown && cashout.breakdown.currencies;
+  if (!c) return false;
+  return ['USD', 'SLSH'].some((cur) => ['zaad', 'edahab'].some((m) => Number(c[cur] && c[cur][m] && c[cur][m].manual_expected) > 0));
 }
 
 async function getCashoutV2Since(client = pool) {
@@ -587,6 +598,198 @@ async function listUncoveredPayments({ zoneName = null, cashierId = null, client
   }));
 }
 
+// Collector money chain — field money not yet handed over.
+//
+// FIELD_UNVERIFIED_SQL: a manual eDahab / ZAAD payment a collector recorded
+// in the field (transaction code typed in, no gateway confirmation). It is
+// real money in the merchant account only once someone checks the code
+// against the merchant statement — phase 2's cashout 1 (collector handover)
+// does exactly that, and a payment that cashout covers is no longer listed.
+// A ZAAD API push (gateway-confirmed attempt) is verified and never counts.
+const FIELD_UNVERIFIED_SQL = (p) => `(${p}.channel = 'collector' AND ${p}.method IN ('zaad', 'edahab') AND NOT ${GATEWAY_SQL(p)})`;
+
+// An unapplied field collection (alias f) the collector already handed over
+// in cash on a live (pending / approved) level-1 cashout — the receiving
+// cashier holds that money now, the collector no longer does.
+const UNAPPLIED_COVERED_SQL = (f) => `EXISTS (
+  SELECT 1 FROM cashouts uco WHERE uco.status IN ('pending', 'approved') AND uco.covered_unapplied_ids @> ARRAY[${f}.id])`;
+
+// Scope of an unapplied field collection (alias f, joined customer alias fc,
+// NULL when the ids the phone sent match no customer): its customer's
+// district / Sub Zone / Group, falling back to the collector's own employee
+// district and Sub Zones. Pushes params; returns SQL ('' = no restriction).
+// collectorUserIds (phase 2, cashier scope — lib/cashierScope.js): only the
+// items of those collectors (an empty list matches nothing).
+function unappliedScopeSql(params, { zoneId = null, leaderUserId = null, collectorUserIds = null } = {}) {
+  const where = [];
+  if (Array.isArray(collectorUserIds)) {
+    params.push(collectorUserIds);
+    where.push(`f.collector_user_id = ANY($${params.length}::int[])`);
+  }
+  if (zoneId !== null) {
+    params.push(zoneId);
+    where.push(`COALESCE(fc.zone_id, (SELECT e.zone_id FROM employees e WHERE e.user_id = f.collector_user_id ORDER BY e.id LIMIT 1)) = $${params.length}`);
+  }
+  if (leaderUserId !== null) {
+    params.push(leaderUserId);
+    const n = params.length;
+    where.push(`(EXISTS (SELECT 1 FROM routes hr WHERE hr.cashier_user_id = $${n} AND (hr.id = fc.route_id OR (fc.id IS NULL AND hr.collector_user_id = f.collector_user_id)))
+              OR EXISTS (SELECT 1 FROM groups hg WHERE hg.leader_user_id = $${n} AND (hg.id = fc.group_id OR (fc.id IS NULL AND hg.id IN (SELECT r2.group_id FROM routes r2 WHERE r2.collector_user_id = f.collector_user_id)))))`);
+  }
+  return where.join(' AND ');
+}
+
+// "Collectors holding cash" (read-only; collector cashouts arrive in phase
+// 2): per collector — keyed on payments.channel = 'collector', so money a
+// user took in the field stays listed even if his role changes later —
+//   - received money (RECEIVED_SQL) no live cashout covers (COVERED_SQL, the
+//     same rule as "Not yet cashed out"), split cash / electronic, with the
+//     electronic part still unconfirmed (FIELD_UNVERIFIED_SQL);
+//   - open unapplied field collections (offline money the server could not
+//     apply) — he holds that money too.
+// Scope (caller-resolved, fail closed upstream): zoneId — customers of that
+// district; leaderUserId — customers whose Sub Zone this cashier holds or
+// whose Group this user leads.
+async function listCollectorHoldings({ zoneId = null, leaderUserId = null, collectorUserIds = null, client = pool } = {}) {
+  const params = [];
+  const where = [];
+  if (Array.isArray(collectorUserIds)) { params.push(collectorUserIds); where.push(`p.cashier_id = ANY($${params.length}::int[])`); }
+  if (zoneId !== null) { params.push(zoneId); where.push(`mr_c.zone_id = $${params.length}`); }
+  if (leaderUserId !== null) {
+    params.push(leaderUserId);
+    where.push(`(EXISTS (SELECT 1 FROM routes hr WHERE hr.id = mr_c.route_id AND hr.cashier_user_id = $${params.length})
+              OR EXISTS (SELECT 1 FROM groups hg WHERE hg.id = mr_c.group_id AND hg.leader_user_id = $${params.length}))`);
+  }
+  const paid = (await client.query(
+    `WITH h AS (
+       SELECT p.cashier_id, p.method, p.currency, p.amount, p.amount_usd, p.created_at, ${FIELD_UNVERIFIED_SQL('p')} AS unverified
+       ${PAYMENT_CUSTOMER_FROM('p')}
+       WHERE p.channel = 'collector' AND p.cashier_id IS NOT NULL AND ${RECEIVED_SQL('p')} AND NOT ${COVERED_SQL('p')}
+         ${where.length ? `AND ${where.join(' AND ')}` : ''}
+     )
+     SELECT cashier_id, COUNT(*)::int AS payment_count,
+            COALESCE(SUM(amount) FILTER (WHERE currency = 'USD'), 0) AS usd,
+            COALESCE(SUM(amount) FILTER (WHERE currency = 'SLSH'), 0) AS slsh,
+            COALESCE(SUM(amount) FILTER (WHERE currency = 'USD' AND method IN ('cash', 'slsh')), 0) AS cash_usd,
+            COALESCE(SUM(amount) FILTER (WHERE currency = 'SLSH' AND method IN ('cash', 'slsh')), 0) AS cash_slsh,
+            COALESCE(SUM(amount) FILTER (WHERE currency = 'USD' AND unverified), 0) AS unv_usd,
+            COALESCE(SUM(amount) FILTER (WHERE currency = 'SLSH' AND unverified), 0) AS unv_slsh,
+            COUNT(*) FILTER (WHERE unverified)::int AS unv_count,
+            COALESCE(SUM(amount_usd), 0) AS usd_equiv,
+            MIN(created_at) AS oldest_at, MAX(created_at) AS newest_at
+     FROM h GROUP BY cashier_id`,
+    params
+  )).rows;
+  const uParams = [];
+  const uScope = unappliedScopeSql(uParams, { zoneId, leaderUserId, collectorUserIds });
+  const unapplied = (await client.query(
+    `SELECT f.collector_user_id, COUNT(*)::int AS n,
+            COALESCE(SUM(f.amount) FILTER (WHERE f.currency = 'USD'), 0) AS usd,
+            COALESCE(SUM(f.amount) FILTER (WHERE f.currency = 'SLSH'), 0) AS slsh,
+            MIN(f.created_at) AS oldest_at
+     FROM field_collections_unapplied f LEFT JOIN customers fc ON fc.id = f.customer_id
+     WHERE f.status = 'open' AND NOT ${UNAPPLIED_COVERED_SQL('f')} ${uScope ? `AND ${uScope}` : ''}
+     GROUP BY f.collector_user_id`,
+    uParams
+  )).rows;
+  const ids = [...new Set([...paid.map((r) => r.cashier_id), ...unapplied.map((r) => r.collector_user_id)])];
+  if (!ids.length) return [];
+  const users = new Map((await client.query('SELECT id, username, full_name, zone FROM v2_users WHERE id = ANY($1::int[])', [ids])).rows.map((u) => [u.id, u]));
+  const byPaid = new Map(paid.map((r) => [r.cashier_id, r]));
+  const byUnapplied = new Map(unapplied.map((r) => [r.collector_user_id, r]));
+  const rows = ids.map((id) => {
+    const x = byPaid.get(id);
+    const u = byUnapplied.get(id);
+    const user = users.get(id) || {};
+    const amounts = x ? { USD: round(Number(x.usd), 2), SLSH: round(Number(x.slsh), 2) } : { USD: 0, SLSH: 0 };
+    const cash = x ? { USD: round(Number(x.cash_usd), 2), SLSH: round(Number(x.cash_slsh), 2) } : { USD: 0, SLSH: 0 };
+    const oldest = [x && x.oldest_at, u && u.oldest_at].filter(Boolean).map((d) => new Date(d)).sort((a, b) => a - b)[0] || null;
+    return {
+      collector_id: id, collector_name: user.full_name || user.username || `#${id}`, username: user.username || null, zone: user.zone || null,
+      payment_count: x ? x.payment_count : 0, amounts, cash,
+      electronic: { USD: round(amounts.USD - cash.USD, 2), SLSH: round(amounts.SLSH - cash.SLSH, 2) },
+      electronic_unconfirmed: x ? { USD: round(Number(x.unv_usd), 2), SLSH: round(Number(x.unv_slsh), 2), count: x.unv_count } : { USD: 0, SLSH: 0, count: 0 },
+      unapplied: u ? { count: u.n, amounts: { USD: round(Number(u.usd), 2), SLSH: round(Number(u.slsh), 2) } } : { count: 0, amounts: { USD: 0, SLSH: 0 } },
+      usd_equiv: x ? round(Number(x.usd_equiv), 2) : 0,
+      oldest_at: oldest, newest_at: x ? x.newest_at : null,
+    };
+  });
+  rows.sort((a, b) => (new Date(a.oldest_at) - new Date(b.oldest_at)) || (a.collector_id - b.collector_id));
+  return rows;
+}
+
+// Collectors whose manually recorded field eDahab / ZAAD (FIELD_UNVERIFIED)
+// has stayed uncovered for more than `hours` — for the hourly monitor.
+async function listStaleFieldUnverified({ hours = 24, client = pool } = {}) {
+  const r = await client.query(
+    `SELECT p.cashier_id, COUNT(*)::int AS n, MIN(p.created_at) AS oldest_at,
+            COALESCE(SUM(p.amount) FILTER (WHERE p.currency = 'USD'), 0) AS usd,
+            COALESCE(SUM(p.amount) FILTER (WHERE p.currency = 'SLSH'), 0) AS slsh,
+            (SELECT COALESCE(u.full_name, u.username) FROM v2_users u WHERE u.id = p.cashier_id) AS name
+     FROM payments p
+     WHERE p.cashier_id IS NOT NULL AND ${RECEIVED_SQL('p')} AND ${FIELD_UNVERIFIED_SQL('p')} AND NOT ${COVERED_SQL('p')}
+       AND p.created_at < (NOW() - make_interval(hours => $1))::timestamp
+     GROUP BY p.cashier_id ORDER BY p.cashier_id`,
+    [hours]
+  );
+  return r.rows.map((x) => ({ collector_id: x.cashier_id, name: x.name, count: x.n, oldest_at: x.oldest_at, amounts: { USD: round(Number(x.usd), 2), SLSH: round(Number(x.slsh), 2) } }));
+}
+
+// Open unapplied field collections of one collector that no live cashout
+// has taken over yet — the 'unapplied' lines of a level-1 handover. Only a
+// CASH item can be "received in cash" by the cashier; electronic items are
+// listed for information (resolve them through the unapplied register).
+async function listHandoverUnapplied(collectorId, client = pool, { forUpdate = false } = {}) {
+  const r = await client.query(
+    `SELECT f.id, f.amount, f.currency, f.method, f.reference_code, f.captured_at, f.reject_code, f.created_at, f.customer_id,
+            COALESCE(fc.business_name, fc.name) AS customer_name, fc.customer_number
+     FROM field_collections_unapplied f LEFT JOIN customers fc ON fc.id = f.customer_id
+     WHERE f.collector_user_id = $1 AND f.status = 'open' AND NOT ${UNAPPLIED_COVERED_SQL('f')}
+     ORDER BY f.created_at ASC, f.id ASC
+     ${forUpdate ? 'FOR UPDATE OF f' : ''}`, [collectorId]);
+  return r.rows.map((x) => ({ ...x, amount: Number(x.amount), receivable: x.method === 'cash' }));
+}
+
+// Adds the unapplied cash items the cashier received to the expected lines
+// (cash bucket of their currency) and the legacy USD total. USD value of a
+// SLSH item = amount / current rate (it is not a recorded payment, so it has
+// no stored amount_usd). Mutates `expected`; returns the stored snapshot
+// { ids, items, usd_total } or { error }. Pure (rate passed in).
+function addUnappliedToExpected(expected, items, rate) {
+  const snap = { ids: [], items: [], usd_total: 0 };
+  for (const it of items) {
+    const cur = curOf(it.currency);
+    let usd;
+    if (cur === 'USD') usd = Number(it.amount);
+    else {
+      if (!(rate > 0)) return { error: { code: 'NO_EXCHANGE_RATE', message: 'No exchange rate is configured — cannot value the SLSH unapplied item in USD.' } };
+      usd = round(Number(it.amount) / rate, 6);
+    }
+    const line = expected.lines[cur].cash;
+    line.expected += Number(it.amount); line.expected_usd += usd; line.count += 1;
+    expected.expectedAmount = round(Number(expected.expectedAmount) + usd, 6);
+    snap.ids.push(it.id);
+    snap.items.push({ id: it.id, amount: Number(it.amount), currency: cur, usd: round(usd, 6), customer_name: it.customer_name || null, customer_number: it.customer_number || null });
+    snap.usd_total = round(snap.usd_total + usd, 6);
+  }
+  snap.ids.sort((a, b) => a - b);
+  return snap;
+}
+
+// Level-1 handovers still waiting for the collector's acknowledgement more
+// than `hours` after creation — for the hourly monitor (alerts the cashier).
+const ACK_PENDING_HOURS = 24;
+async function listPendingAcknowledgements({ hours = ACK_PENDING_HOURS, client = pool } = {}) {
+  const r = await client.query(
+    `SELECT co.id, co.cashout_number, co.created_at, co.receiver_user_id, co.cashier_id AS collector_id,
+            (SELECT COALESCE(u.full_name, u.username) FROM v2_users u WHERE u.id = co.cashier_id) AS collector_name
+     FROM cashouts co
+     WHERE co.level = 1 AND co.status = 'pending' AND co.ack_status = 'pending'
+       AND co.created_at < (NOW() - make_interval(hours => $1))::timestamp
+     ORDER BY co.id`, [hours]);
+  return r.rows;
+}
+
 // Monitor planning (pure): which alerts to send now, given the overdue
 // pending cashouts, the stale uncovered cashiers, the unverified deposits
 // and the alert keys already sent today. Each item alerts at most once per
@@ -626,5 +829,6 @@ module.exports = {
   CURRENCIES, METHODS, ELECTRONIC_METHODS, CURRENCY_EPS, DENOMINATIONS, DEFAULT_CONTROLS,
   bucketForMethod, getCashoutControls, getCurrentRate, foldExpected, computeBreakdownForPeriod, listElectronicPayments,
   normalizeCashCount, normalizeElectronicConfirm, resolveElectronicConfirm, buildBreakdown, classifyVariance, computeDepositStatus, requiredDeposit,
-  getCashoutV2Since, listUncoveredPayments, planCashoutAlerts, PENDING_OVERDUE_HOURS, UNCOVERED_STALE_DAYS, DEPOSIT_UNVERIFIED_HOURS,
+  getCashoutV2Since, listUncoveredPayments, listCollectorHoldings, listStaleFieldUnverified, unappliedScopeSql, COVERED_SQL,
+  needsStatement, UNAPPLIED_COVERED_SQL, listHandoverUnapplied, addUnappliedToExpected, listPendingAcknowledgements, ACK_PENDING_HOURS, GATEWAY_SQL, FIELD_UNVERIFIED_SQL, planCashoutAlerts, PENDING_OVERDUE_HOURS, UNCOVERED_STALE_DAYS, DEPOSIT_UNVERIFIED_HOURS,
 };

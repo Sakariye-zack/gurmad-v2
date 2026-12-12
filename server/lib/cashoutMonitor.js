@@ -2,19 +2,38 @@
 //  1. a cashout still pending more than 24 h after it was created;
 //  2. a cashier holding payments (since Cashout V2 went live) not covered by
 //     any live cashout whose oldest is more than 2 days old;
-//  3. a deposit not verified by an admin within 24 h.
+//  3. a deposit not verified by an admin within 24 h;
+//  4. (collector money chain) a collector whose manually recorded field
+//     eDahab / ZAAD has stayed unconfirmed (no cashout has checked it
+//     against the merchant statement) for more than 24 h — also sent to the
+//     cashiers / Group leaders of that collector's Sub Zones;
+//  5. (phase 2) a level-1 collector handover still waiting for the
+//     collector's acknowledgement more than 24 h after it was created —
+//     sent to the RECEIVING CASHIER only (kind handover_ack_overdue).
+//     Pending-overdue (1.) skips those: until the collector answers there
+//     is nothing for an approver to do.
 // Rows older than 60 days are pruned from cashout_alerts_sent.
 // Recipients: active admins + active heads of cashiers. Each item alerts at
 // most once per company-local day (cashout_alerts_sent), so the hourly tick
 // never spams. Disabled with CASHOUT_MONITOR=off (the test suite drives
 // checkOnce itself and unit-tests planCashoutAlerts).
 const { pool } = require('../db');
-const { createStaffNotification, logNotificationFailure } = require('./staffNotifications');
-const { listUncoveredPayments, planCashoutAlerts, PENDING_OVERDUE_HOURS } = require('./cashoutCalculations');
+const { createStaffNotification, logNotificationFailure, bilingual } = require('./staffNotifications');
+const { listUncoveredPayments, planCashoutAlerts, PENDING_OVERDUE_HOURS, listStaleFieldUnverified, listPendingAcknowledgements, ACK_PENDING_HOURS } = require('./cashoutCalculations');
+const FIELD_UNVERIFIED_HOURS = 24;
 const { getTimezone, localParts } = require('./autoBilling');
 
 async function recipients(client = pool) {
   const r = await client.query(`SELECT id FROM v2_users WHERE is_active = TRUE AND role IN ('admin', 'head_of_cashiers') ORDER BY id`);
+  return r.rows.map((x) => x.id);
+}
+
+// Cashiers / Group leaders of a collector's Sub Zones (active users).
+async function collectorLeaders(collectorUserId, client = pool) {
+  const r = await client.query(
+    `SELECT DISTINCT u.id FROM v2_users u WHERE u.is_active = TRUE AND u.id IN (
+       SELECT r.cashier_user_id FROM routes r WHERE r.collector_user_id = $1
+       UNION SELECT g.leader_user_id FROM groups g JOIN routes r2 ON r2.group_id = g.id WHERE r2.collector_user_id = $1)`, [collectorUserId]);
   return r.rows.map((x) => x.id);
 }
 
@@ -37,6 +56,21 @@ function payloadFor(alert) {
       body: `A deposit recorded on cashout ${alert.cashout_number} is still waiting for an admin to verify it.`,
     };
   }
+  if (alert.kind === 'field_unverified_stale') {
+    const amt = ['USD', 'SLSH'].filter((c) => alert.amounts[c] > 0).map((c) => (c === 'SLSH' ? `${Math.round(alert.amounts[c]).toLocaleString('en-US')} SLSH` : `$${alert.amounts[c].toFixed(2)}`)).join(' + ');
+    return {
+      eventType: 'collector.electronic_unconfirmed', entityType: 'collector', entityId: alert.ref_id,
+      title: `${alert.name}: field eDahab / ZAAD unconfirmed for over ${FIELD_UNVERIFIED_HOURS} h`,
+      body: `${alert.count} manually recorded eDahab / ZAAD payment(s) by collector ${alert.name} (${amt}) have not been checked against the merchant statement yet. Confirm them at the collector's cashout.`,
+    };
+  }
+  if (alert.kind === 'handover_ack_overdue') {
+    return {
+      eventType: 'cashout.handover_ack_overdue', entityType: 'cashout', entityId: alert.ref_id,
+      title: bilingual(`Wareejinta ${alert.cashout_number}: ${alert.collector_name} ma xaqiijin in ka badan ${ACK_PENDING_HOURS} saac`, `Handover ${alert.cashout_number}: ${alert.collector_name} has not confirmed for over ${ACK_PENDING_HOURS} h`),
+      body: bilingual(`Ururiye ${alert.collector_name} weli ma xaqiijin ama ma diidin wareejinta ${alert.cashout_number}. Xasuuso inuu ka jawaabo app-ka.`, `Collector ${alert.collector_name} has not confirmed or disputed handover ${alert.cashout_number} yet. Remind him to answer it in the collector app.`),
+    };
+  }
   if (alert.kind === 'pending_overdue') {
     return {
       eventType: 'cashout.pending_overdue', entityType: 'cashout', entityId: alert.ref_id,
@@ -55,7 +89,7 @@ function payloadFor(alert) {
 async function checkOnce(now = new Date()) {
   const today = localParts(now, await getTimezone()).date;
   const pending = (await pool.query(
-    `SELECT id, cashout_number, created_at FROM cashouts WHERE status = 'pending' ORDER BY id`)).rows;
+    `SELECT id, cashout_number, created_at FROM cashouts WHERE status = 'pending' AND (level = 2 OR ack_status <> 'pending') ORDER BY id`)).rows;
   const uncovered = await listUncoveredPayments();
   const deposits = (await pool.query(
     `SELECT d.id, d.cashout_id, d.deposited_at, co.cashout_number FROM cashout_deposits d JOIN cashouts co ON co.id = d.cashout_id
@@ -64,16 +98,30 @@ async function checkOnce(now = new Date()) {
   const sentRows = (await pool.query('SELECT kind, ref_id FROM cashout_alerts_sent WHERE for_date = $1', [today])).rows;
   const sentKeys = new Set(sentRows.map((r) => `${r.kind}:${r.ref_id}:${today}`));
   const plan = planCashoutAlerts({ pending, uncovered, deposits, sentKeys, now, today });
+  for (const f of await listStaleFieldUnverified({ hours: FIELD_UNVERIFIED_HOURS })) {
+    if (sentKeys.has(`field_unverified_stale:${f.collector_id}:${today}`)) continue;
+    plan.push({ key: `field_unverified_stale:${f.collector_id}:${today}`, kind: 'field_unverified_stale', ref_id: f.collector_id, name: f.name, count: f.count, amounts: f.amounts });
+  }
+  for (const h of await listPendingAcknowledgements({ hours: ACK_PENDING_HOURS })) {
+    const key = `handover_ack_overdue:${h.id}:${today}`;
+    if (sentKeys.has(key)) continue;
+    plan.push({ key, kind: 'handover_ack_overdue', ref_id: h.id, cashout_number: h.cashout_number, collector_name: h.collector_name, receiver_id: h.receiver_user_id });
+  }
   const to = await recipients();
   let sent = 0;
   for (const alert of plan) {
     if (!(await claim(alert, today))) continue;
     let delivered = 0;
-    for (const id of to) {
+    const extra = alert.kind === 'field_unverified_stale' ? await collectorLeaders(alert.ref_id) : [];
+    // A handover reminder goes to its receiving cashier only (if active).
+    const ackTo = alert.kind === 'handover_ack_overdue'
+      ? (await pool.query('SELECT id FROM v2_users WHERE id = $1 AND is_active = TRUE', [alert.receiver_id])).rows.map((x) => x.id) : null;
+    const targets = ackTo || [...new Set([...to, ...extra])];
+    for (const id of targets) {
       try { await createStaffNotification({ recipientId: id, ...payloadFor(alert) }); delivered += 1; } catch (e) { logNotificationFailure(alert.kind, e); }
     }
     // Nothing delivered: free the slot so the next hourly run retries.
-    if (to.length > 0 && delivered === 0) { await release(alert, today); continue; }
+    if (targets.length > 0 && delivered === 0) { await release(alert, today); continue; }
     sent += 1;
   }
   return { planned: plan.length, sent };

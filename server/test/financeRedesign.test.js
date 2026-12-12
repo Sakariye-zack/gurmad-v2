@@ -132,7 +132,9 @@ test('transactions: gudoomiye / zone accountant are zone-scoped (all cashiers in
     assert.equal((await tx(w.tokens[k], `q=${invA2.invoice_number}`)).body.meta.total, 2, k); // admin zaad + reversed cash
     assert.equal((await tx(w.tokens[k], `q=${invB.invoice_number}`)).body.meta.total, 0, k);
     const all = await tx(w.tokens[k], 'page_size=100');
-    const zoneA = (await db.query(`SELECT COUNT(*)::int AS n FROM payments p JOIN invoices i ON i.id = p.invoice_id JOIN customers c ON c.id = i.customer_id WHERE c.zone_id = $1`, [w.zoneA.id])).rows[0].n;
+    // Same target rule as Transactions (Debts V2): the customer comes from the
+    // invoice OR the standalone debt of the payment.
+    const zoneA = (await db.query(`SELECT COUNT(*)::int AS n FROM payments p LEFT JOIN invoices i ON i.id = p.invoice_id LEFT JOIN debts d ON d.id = p.debt_id JOIN customers c ON c.id = COALESCE(i.customer_id, d.customer_id) WHERE c.zone_id = $1`, [w.zoneA.id])).rows[0].n;
     assert.equal(all.body.meta.total, zoneA, k);
   }
 });

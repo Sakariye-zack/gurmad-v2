@@ -80,7 +80,9 @@ async function autoDebtStateForInvoice(invoiceId, client = pool) {
 // Record one REAL payment against one standalone debt. Caller owns the
 // transaction and audit logging; zoneId (or null) restricts the customer.
 // Lock order: debt -> customer (FOR SHARE), mirroring invoice -> customer.
-async function recordDebtPaymentCore(client, user, { debtId, amt, cur, method, referenceCode, zoneId = null }) {
+// channel: NULL = staff-recorded (Debts page), 'collector' = recorded in the
+// field from the collector app (same column/meaning as invoice payments).
+async function recordDebtPaymentCore(client, user, { debtId, amt, cur, method, referenceCode, zoneId = null, channel = null }) {
   if (!['cash', 'zaad', 'edahab', 'slsh'].includes(method)) {
     throw new PaymentError(400, 'VALIDATION', 'method must be one of: cash, zaad, edahab, slsh.');
   }
@@ -120,8 +122,8 @@ async function recordDebtPaymentCore(client, user, { debtId, amt, cur, method, r
 
   const payment = (await client.query(
     `INSERT INTO payments (invoice_id, debt_id, amount, currency, method, amount_usd, exchange_rate_id, cashier_id, reference_code, status, amount_debt_currency, conversion_rate_id, channel)
-     VALUES (NULL,$1,$2,$3,$4,$5,$6,$7,$8,'recorded',$9,$10,NULL) RETURNING *`,
-    [debtId, amt, cur, method, amountUsd, exchangeRateId, user.id ?? null, referenceCode || null, sized.aic, sized.conversionRateId]
+     VALUES (NULL,$1,$2,$3,$4,$5,$6,$7,$8,'recorded',$9,$10,$11) RETURNING *`,
+    [debtId, amt, cur, method, amountUsd, exchangeRateId, user.id ?? null, referenceCode || null, sized.aic, sized.conversionRateId, channel]
   )).rows[0];
 
   const newPaid = paid + sized.aic;

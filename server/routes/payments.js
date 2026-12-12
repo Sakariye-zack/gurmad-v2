@@ -399,7 +399,8 @@ async function buildTxQuery(req, { withFilters = true } = {}) {
   if (q.channel) {
     if (q.channel === 'portal') where.push(`p.channel = 'portal_zaad'`);
     else if (q.channel === 'staff') where.push(`p.channel IS NULL`);
-    else return { error: 'channel must be staff or portal.' };
+    else if (q.channel === 'collector') where.push(`p.channel = 'collector'`);
+    else return { error: 'channel must be staff, collector or portal.' };
   }
   if (q.status) {
     if (!['recorded', 'reversed'].includes(q.status)) return { error: 'status must be recorded or reversed.' };
@@ -518,7 +519,7 @@ router.get('/transactions.csv', authenticateToken, requireRole(...VIEW_ROLES), a
     const csv = toCsv(rows.map((r) => ({
       ...r,
       target_label: r.invoice_number || (r.debt_id ? `Debt #${r.debt_id}` : ''),
-      channel_label: r.channel === 'portal_zaad' ? 'Customer portal' : 'Staff',
+      channel_label: r.channel === 'portal_zaad' ? 'Customer portal' : r.channel === 'collector' ? 'Collector (field)' : 'Staff',
       amount_usd_fmt: parseFloat(r.amount_usd).toFixed(2),
       recorded_by: r.channel === 'portal_zaad' ? 'Customer portal (ZAAD)' : (r.cashier_name || (r.cashier_id ? `#${r.cashier_id}` : '')),
     })), columns);
@@ -643,20 +644,42 @@ router.post('/zaad-request', authenticateToken, requireRole(...RECORD_ROLES), as
   if (!['USD', 'SLSH'].includes(cur)) return res.status(400).json({ error: { message: 'currency must be USD or SLSH.', code: 'VALIDATION' } });
   const precision = amountPrecisionError(amt, cur);
   if (precision) return res.status(400).json({ error: { message: precision, code: 'VALIDATION' } });
+  return runStaffZaadRequest(res, req.user, { invoiceId, viaDebtId, phoneDigits, amt, cur });
+});
 
+// The staff ZAAD push flow after input validation — shared by POST
+// /zaad-request above (cashier / admin, zone-scoped) and the collector app's
+// POST /collection-sync/payments/zaad-request (routes/collectorMoney.js),
+// so both run the SAME guards: read-only precheck, per-invoice in-flight
+// lock, PAYMENT_UNCONFIRMED block after an unknown outcome, attempt row with
+// a per-attempt WAAFI reference, reconciliation handling and admin alerts.
+//   accessCheck(invoice) -> null | { status, code, message }: replaces the
+//     default zone check (the collector route passes its ownership rule).
+//   channel: stored on the payment row (NULL = staff, 'collector').
+//   onRecorded(payment): post-commit hook (collector audit), never throws.
+async function runStaffZaadRequest(res, user, { invoiceId, viaDebtId = null, phoneDigits, amt, cur, channel = null, accessCheck = null, onRecorded = null }) {
+  const actorLabel = (user.role || '').toLowerCase() === 'collector' ? 'Collector' : 'Cashier';
   let attemptId = null;
   let locked = false;
   try {
     // Read-only pre-check — not the authoritative guard, just avoids pinging
     // WAAFI/the customer for a request certain to be rejected anyway.
     const invRes = await pool.query('SELECT * FROM invoices WHERE id = $1', [invoiceId]);
+    // accessCheck (collector route) runs FIRST, also for a missing invoice,
+    // so a caller learns nothing about ids that are not his.
+    if (accessCheck) {
+      const denied = await accessCheck(invRes.rows[0] || null);
+      if (denied) return res.status(denied.status).json({ error: { message: denied.message, code: denied.code } });
+    }
     if (invRes.rows.length === 0) return res.status(404).json({ error: { message: 'Invoice not found.', code: 'NOT_FOUND' } });
     const invoice = invRes.rows[0];
     if (invoice.status === 'voided') return res.status(409).json({ error: { message: 'Cannot record a payment against a voided invoice.', code: 'CONFLICT' } });
     const custRes = await pool.query('SELECT zone_id, customer_number FROM customers WHERE id = $1', [invoice.customer_id]);
-    const myZoneId = await resolveUserZoneId(req.user);
-    if (myZoneId !== null && custRes.rows[0]?.zone_id !== myZoneId) {
-      return res.status(403).json({ error: { message: 'You do not have access to this invoice.', code: 'FORBIDDEN' } });
+    if (!accessCheck) {
+      const myZoneId = await resolveUserZoneId(user);
+      if (myZoneId !== null && custRes.rows[0]?.zone_id !== myZoneId) {
+        return res.status(403).json({ error: { message: 'You do not have access to this invoice.', code: 'FORBIDDEN' } });
+      }
     }
     if (viaDebtId !== null) {
       const bad = debtPayments.checkAutoDebtForCollection((await pool.query('SELECT * FROM debts WHERE id = $1', [viaDebtId])).rows[0], invoiceId);
@@ -684,7 +707,7 @@ router.post('/zaad-request', authenticateToken, requireRole(...RECORD_ROLES), as
       const ins = await pool.query(
         `INSERT INTO portal_zaad_attempts (customer_id, invoice_id, amount, currency, phone, source, staff_user_id)
          VALUES ($1,$2,$3,$4,$5,'staff',$6) RETURNING id`,
-        [invoice.customer_id, invoiceId, amt, cur, phoneDigits, req.user.id ?? null]
+        [invoice.customer_id, invoiceId, amt, cur, phoneDigits, user.id ?? null]
       );
       attemptId = ins.rows[0].id;
       reference = `${invoice.invoice_number}-A${attemptId}`;
@@ -695,13 +718,13 @@ router.post('/zaad-request', authenticateToken, requireRole(...RECORD_ROLES), as
     }
     const attemptRow = {
       id: attemptId, invoice_id: invoiceId, amount: amt, currency: cur, phone: phoneDigits, reference, source: 'staff',
-      staff_user_id: req.user.id, staff_username: req.user.username, invoice_number: invoice.invoice_number, customer_number: custRes.rows[0]?.customer_number,
+      staff_user_id: user.id, staff_username: user.username, invoice_number: invoice.invoice_number, customer_number: custRes.rows[0]?.customer_number,
     };
     const auditExtra = { target_phone: phoneDigits, attempt_id: attemptId, reference, ...(viaDebtId !== null ? { collected_via_debt_id: viaDebtId } : {}) };
 
     let r;
     try {
-      r = await runZaadCollect({ invoice, amt, cur, phoneDigits, actor: req.user, reference, auditExtra, collectDebt: viaDebtId !== null, viaDebtId });
+      r = await runZaadCollect({ invoice, amt, cur, phoneDigits, actor: user, channel, reference, auditExtra, collectDebt: viaDebtId !== null, viaDebtId });
     } catch (e) {
       // Transport error: the request may already have reached WAAFI.
       await zaadAttempts.finishZaadAttempt(attemptId, 'unknown', { errorCode: 'GATEWAY_ERROR' });
@@ -725,14 +748,15 @@ router.post('/zaad-request', authenticateToken, requireRole(...RECORD_ROLES), as
         invoiceId,
         title: `ZAAD payment needs reconciliation — ${invoice.invoice_number}`,
         body: viaDebtId !== null
-          ? `Cashier ${req.user.username} collected ${zaadAttempts.fmtAmt(amt, cur)} via ZAAD (transaction ${txId}, attempt ${attemptId}, phone ${phoneDigits}) for debt #${viaDebtId} on invoice ${invoice.invoice_number}, but it could not be recorded: ${r.error.message}. Record it with Collect payment on debt #${viaDebtId} (method ZAAD, reference code ${txId}).`
-          : `Cashier ${req.user.username} collected ${zaadAttempts.fmtAmt(amt, cur)} via ZAAD (transaction ${txId}, attempt ${attemptId}, phone ${phoneDigits}) on invoice ${invoice.invoice_number}, but it could not be recorded: ${r.error.message}. Review the invoice and record it manually with reference code ${txId}.`,
+          ? `${actorLabel} ${user.username} collected ${zaadAttempts.fmtAmt(amt, cur)} via ZAAD (transaction ${txId}, attempt ${attemptId}, phone ${phoneDigits}) for debt #${viaDebtId} on invoice ${invoice.invoice_number}, but it could not be recorded: ${r.error.message}. Record it with Collect payment on debt #${viaDebtId} (method ZAAD, reference code ${txId}).`
+          : `${actorLabel} ${user.username} collected ${zaadAttempts.fmtAmt(amt, cur)} via ZAAD (transaction ${txId}, attempt ${attemptId}, phone ${phoneDigits}) on invoice ${invoice.invoice_number}, but it could not be recorded: ${r.error.message}. Review the invoice and record it manually with reference code ${txId}.`,
       });
       const msg = viaDebtId !== null ? reconciliationMessageForDebt(txId, r.error.message, viaDebtId) : reconciliationMessage(txId, r.error.message);
       return res.status(409).json({ error: { message: msg, code: 'RECONCILIATION_REQUIRED', transaction_id: txId } });
     }
     const { payment, recalculated } = r;
     await zaadAttempts.finishZaadAttempt(attemptId, 'ok', { transactionId: r.zaadResult.transactionId, paymentId: payment.id });
+    if (onRecorded) await Promise.resolve().then(() => onRecorded(payment)).catch((e) => console.error('zaad onRecorded hook failed:', e && e.message));
     const debtAfter = viaDebtId !== null ? await debtPayments.autoDebtStateForInvoice(invoiceId).catch(() => null) : undefined;
     res.status(201).json({ data: { ...payment, invoice_status: recalculated.status, outstanding: recalculated.outstanding, outstanding_currency: recalculated.currency, attempt_reference: reference, ...(debtAfter !== undefined ? { debt: debtAfter } : {}) } });
   } catch (err) {
@@ -741,14 +765,14 @@ router.post('/zaad-request', authenticateToken, requireRole(...RECORD_ROLES), as
       // Unexpected failure after the attempt row exists: never assume nothing
       // happened at the gateway — treat as unknown so the invoice is blocked.
       await zaadAttempts.finishZaadAttempt(attemptId, 'unknown', { errorCode: 'INTERNAL' });
-      await zaadAttempts.flagUnknownAttempt({ id: attemptId, invoice_id: invoiceId, amount: amt, currency: cur, phone: phoneDigits, source: 'staff', staff_user_id: req.user.id, staff_username: req.user.username, invoice_number: String(invoiceId) }, 'internal error').catch(() => {});
+      await zaadAttempts.flagUnknownAttempt({ id: attemptId, invoice_id: invoiceId, amount: amt, currency: cur, phone: phoneDigits, source: 'staff', staff_user_id: user.id, staff_username: user.username, invoice_number: String(invoiceId) }, 'internal error').catch(() => {});
       return res.status(502).json({ error: { message: 'The ZAAD request failed unexpectedly. The outcome is unknown: do not send another request; an admin must check the merchant account.', code: 'GATEWAY_ERROR' } });
     }
     res.status(500).json({ error: { message: 'Failed to process the ZAAD request.', code: 'INTERNAL' } });
   } finally {
     if (locked) zaadAttempts.ZAAD_INFLIGHT.delete(invoiceId);
   }
-});
+}
 
 const zaadInProgress = (res) => res.status(409).json({ error: { code: 'ZAAD_IN_PROGRESS', message: 'A ZAAD request for this invoice is already in progress. Wait for it to finish.' } });
 
@@ -903,6 +927,9 @@ router.recordPaymentCore = recordPaymentCore;
 router.auditConversion = auditConversion;
 router.PaymentError = PaymentError;
 router.runZaadCollect = runZaadCollect;
+router.runStaffZaadRequest = runStaffZaadRequest;
+router.localMidnight = localMidnight;
+router.validDate = validDate;
 router.reconciliationMessage = reconciliationMessage;
 router.reconciliationMessageForDebt = reconciliationMessageForDebt;
 module.exports = router;

@@ -77,6 +77,7 @@ const DebtsView = lazy(() => import('../pages/financial/DebtsView.jsx'));
 const CashoutsListPage = lazy(() => import('../pages/financial/CashoutsListPage.jsx'));
 const ReportsPage = lazy(() => import('../pages/reports/ReportsPage.jsx'));
 const CashoutDetailPage = lazy(() => import('../pages/financial/CashoutDetailPage.jsx'));
+const MyCollectorsPage = lazy(() => import('../pages/financial/MyCollectorsPage.jsx'));
 const ExchangeRatesPage = lazy(() => import('../pages/financial/ExchangeRatesPage.jsx'));
 const ComplaintsListPage = lazy(() => import('../pages/complaints/ComplaintsListPage.jsx'));
 const ComplaintDetailPage = lazy(() => import('../pages/complaints/ComplaintDetailPage.jsx'));
@@ -111,6 +112,7 @@ const PortalComplaintSubmit = lazy(() => import('../portal/pages/complaints/Port
 // Customer Portal's own separate identity system above).
 const CollectorApp = lazy(() => import('../collector/CollectorApp.jsx'));
 import CollectorRequireAuth from '../collector/CollectorRequireAuth.jsx';
+import RequireRole from '../components/RequireRole.jsx';
 const CollectorShell = lazy(() => import('../collector/CollectorShell.jsx'));
 const CollectorLoginScreen = lazy(() => import('../collector/screens/LoginScreen.jsx'));
 const CollectorHomeScreen = lazy(() => import('../collector/screens/HomeScreen.jsx'));
@@ -118,10 +120,12 @@ const CollectorAssignmentsScreen = lazy(() => import('../collector/screens/Assig
 const CollectorCustomerDetailScreen = lazy(() => import('../collector/screens/CustomerDetailScreen.jsx'));
 const CollectorCollectionActionScreen = lazy(() => import('../collector/screens/CollectionActionScreen.jsx'));
 const CollectorSyncCenterScreen = lazy(() => import('../collector/screens/SyncCenterScreen.jsx'));
+const CollectorReceiptScreen = lazy(() => import('../collector/screens/ReceiptScreen.jsx'));
 // Note: NotificationsListPage is already imported above (desktop
 // /notifications route) — reused as-is here too (Phase 10), plain
 // content with no desktop-shell dependency, already self-scoped to the
 // authenticated caller server-side.
+const CollectorHandoversScreen = lazy(() => import('../collector/screens/HandoversScreen.jsx'));
 const CollectorAccountScreen = lazy(() => import('../collector/screens/AccountScreen.jsx'));
 
 // Real client-side routing — Information_Architecture.md §2: replaces the
@@ -162,6 +166,7 @@ export const router = createBrowserRouter([
       { path: 'financial/debts', element: <DebtsView /> },
       { path: 'financial/cashouts', element: <CashoutsListPage /> },
       { path: 'financial/cashouts/:id', element: <CashoutDetailPage /> },
+      { path: 'financial/my-collectors', element: <RequireRole roles={['cashier']} to="/financial/cashouts"><MyCollectorsPage /></RequireRole> },
       { path: 'financial/exchange-rate', element: <ExchangeRatesPage /> },
       { path: 'reports', element: <ReportsPage /> },
       { path: 'billing', element: <BillingView /> },
@@ -264,6 +269,9 @@ export const router = createBrowserRouter([
           { path: 'customer/:batchId/:customerId', element: <CollectorCustomerDetailScreen /> },
           { path: 'action/:batchId/:customerId', element: <CollectorCollectionActionScreen /> },
           { path: 'sync', element: <CollectorSyncCenterScreen /> },
+          { path: 'receipt/local/:uuid', element: <CollectorReceiptScreen /> },
+          { path: 'receipt/:paymentId', element: <CollectorReceiptScreen /> },
+          { path: 'handovers', element: <RequireRole roles={['collector']} to="/collector"><CollectorHandoversScreen /></RequireRole> },
           { path: 'account', element: <CollectorAccountScreen /> },
           { path: 'notifications', element: <NotificationsListPage /> },
         ],

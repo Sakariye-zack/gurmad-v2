@@ -1,0 +1,29 @@
+/* Collector money chain, phase 2 — "My collectors" (cashier). Mobile first. */
+.mc-grid { display: grid; grid-template-columns: 1fr; gap: 16px; }
+@media (min-width: 900px) { .mc-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.mc-body { display: flex; flex-direction: column; gap: 16px; }
+.mc-two { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+.mc-fig { background: var(--brand-soft, #f1f5f9); border-radius: var(--radius-md, 10px); padding: 10px 12px; min-width: 0; }
+.mc-k { font-size: 11.5px; font-weight: 800; text-transform: uppercase; letter-spacing: .04em; color: var(--text-muted); }
+.mc-v { font-size: 18px; font-weight: 800; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.mc-h { font-size: 12.5px; font-weight: 800; margin-bottom: 6px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.mc-dl { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; margin: 0; font-size: 13px; }
+.mc-dl dt { color: var(--text-muted); }
+.mc-dl dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; font-weight: 700; overflow-wrap: anywhere; }
+.mc-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; font-size: 13px; }
+.mc-list li { display: flex; justify-content: space-between; align-items: center; gap: 10px; border-top: 1px solid var(--border, #e5e7eb); padding-top: 8px; }
+.mc-list li:first-child { border-top: 0; padding-top: 0; }
+.mc-aging { width: 100%; border-collapse: collapse; font-size: 12px; margin-top: 8px; }
+.mc-aging th, .mc-aging td { padding: 4px 6px; border-top: 1px solid var(--border, #e5e7eb); }
+.mc-aging th.r, .mc-aging td.r { text-align: right; }
+.mc-aging thead th { color: var(--text-muted); font-weight: 700; text-align: left; border-top: 0; }
+.mc-aging tbody th { text-align: left; font-weight: 800; }
+.mc-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.mc-foot { display: flex; justify-content: flex-end; }
+.mc-foot button { min-height: 44px; }
+
+/* Narrow phones: the From / To date fields stack instead of overlapping. */
+@media (max-width: 520px) {
+  .co-filters.mc-filters { grid-template-columns: 1fr; }
+  .co-filters.mc-filters .co-input { min-width: 0; flex: 1; }
+}

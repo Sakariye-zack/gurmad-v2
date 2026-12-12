@@ -3,8 +3,9 @@ import { useNavigate } from 'react-router-dom';
 import { ShieldCheck, Calculator, AlertTriangle, FileCheck2, Upload, CheckCircle2 } from 'lucide-react';
 import { Modal, Button, useToast } from '../../components/ui/index.js';
 import {
-  useCreateCashout, useReconciliationPreview, useCashiers, useCashoutMeta, useAssignmentPreview, useUploadAttachment,
+  useCreateCashout, useReconciliationPreview, useCashiers, useCashoutMeta, useAssignmentPreview, useUploadAttachment, useLevel1Subjects,
 } from '../../hooks/useCashouts.js';
+import { useAuth } from '../../auth/AuthContext.jsx';
 import { useZonesList } from '../../hooks/useCustomers.js';
 import { useI18n } from '../../i18n/I18nContext.jsx';
 import { fmtDateTime } from './financeUtils.js';
@@ -24,6 +25,11 @@ const curOf = (c) => (c === 'SLSH' ? 'SLSH' : 'USD');
 //     auto-verified); an unticked payment is a shortage unless explained;
 //  4. the cash count (notes or a remarked manual total);
 //  then, after creation, the statement file(s) are attached.
+// Level 1 (prefill.level === 1, collector money chain phase 2): the subject
+// is a COLLECTOR of the receiving cashier's scope, the receiver is the
+// cashier creating it (an admin names him), the collector's open unapplied
+// CASH items can be marked "received", and the collector then confirms the
+// counted amounts in his app. No deposits at this level.
 // Everything shown is a preview — the server recomputes every figure.
 export default function CashoutFormModal({ open, onClose, prefill }) {
   if (!open) return null;
@@ -34,6 +40,11 @@ function CashoutForm({ onClose, prefill }) {
   const { t } = useI18n();
   const navigate = useNavigate();
   const toast = useToast();
+  const { user } = useAuth();
+  const level = prefill.level === 1 ? 1 : 2;
+  const isCashierRole = (user?.role || '').toLowerCase() === 'cashier';
+  const [receiverId, setReceiverId] = useState('');
+  const [receivedIds, setReceivedIds] = useState(() => new Set());
   const [cashierId, setCashierId] = useState(prefill.cashierId ? String(prefill.cashierId) : '');
   const [zoneId, setZoneId] = useState(prefill.zoneId ? String(prefill.zoneId) : '');
   const [periodStart, setPeriodStart] = useState(prefill.periodStart ? toLocalInput(prefill.periodStart) : '');
@@ -47,26 +58,44 @@ function CashoutForm({ onClose, prefill }) {
   const [error, setError] = useState('');
   const [created, setCreated] = useState(null); // the new cashout, while attaching statements
   const { data: zonesData } = useZonesList();
-  const { data: cashiersData } = useCashiers();
+  const { data: cashiersData } = useCashiers(!(level === 1 && isCashierRole));
+  const receiverForScope = level === 1 ? (isCashierRole ? '' : receiverId) : '';
+  const { data: subjectsData } = useLevel1Subjects(receiverForScope, level === 1 && (isCashierRole || !!receiverId));
   const { data: metaData } = useCashoutMeta();
   const create = useCreateCashout();
   const zones = useMemo(() => zonesData?.data || [], [zonesData]);
   const cashiers = cashiersData?.data || [];
+  const collectors = level === 1 ? (subjectsData?.data || []) : [];
+  const level1Zone = level === 1 && subjectsData?.meta?.zone_id ? String(subjectsData.meta.zone_id) : '';
   const meta = metaData?.data;
   const denoms = meta?.denominations || { USD: [], SLSH: [] };
   const startIso = localInputToIso(periodStart);
   const endIso = localInputToIso(periodEnd);
-  const preview = useReconciliationPreview(cashierId, startIso, endIso);
-  const assignment = useAssignmentPreview(cashierId, startIso, endIso);
+  const previewOpts = level === 1 ? { level: 1, receiverId: isCashierRole ? null : receiverId } : {};
+  const preview = useReconciliationPreview(cashierId, startIso, endIso, previewOpts);
+  const assignment = useAssignmentPreview(cashierId, startIso, endIso, previewOpts);
   const p = preview.data?.data;
-  const controls = p?.controls || meta?.controls || { tolerance_usd: 1, admin_threshold_usd: 10 };
+  // A cashier is never sent the tolerance / threshold numbers (controls.hidden):
+  // any shortage then asks for a reason and the server decides the result.
+  const rawControls = p?.controls || meta?.controls || { tolerance_usd: 1, admin_threshold_usd: 10 };
+  const controlsHidden = !!rawControls.hidden;
+  const controls = controlsHidden ? { tolerance_usd: 0, admin_threshold_usd: Number.POSITIVE_INFINITY } : rawControls;
 
   function pickCashier(id) {
     setCashierId(id);
+    setReceivedIds(new Set());
+    if (level === 1) { if (level1Zone) setZoneId(level1Zone); return; }
     const c = cashiers.find((x) => String(x.id) === id);
     const z = c && zones.find((x) => x.name === c.zone);
     if (z) setZoneId(String(z.id));
   }
+
+  // Level 1: unapplied CASH items the cashier marks "received" join the
+  // expected cash (display only — the server recomputes).
+  const unappliedItems = level === 1 ? (p?.unapplied || []) : [];
+  const receivedSum = (cur) => unappliedItems.filter((u) => receivedIds.has(u.id) && curOf(u.currency) === cur).reduce((a, u) => a + u.amount, 0);
+  const expectedCash = (cur) => (p?.breakdown ? p.breakdown.currencies[cur].cash.expected : 0) + receivedSum(cur);
+  const toggleReceived = (id) => setReceivedIds((prev) => { const n = new Set(prev); if (n.has(id)) n.delete(id); else n.add(id); return n; });
 
   const counted = {};
   for (const cur of CURRENCIES) {
@@ -86,8 +115,7 @@ function CashoutForm({ onClose, prefill }) {
   // Display-only estimate of the result (the server decides).
   const estimate = (() => {
     if (!p?.breakdown) return null;
-    const b = p.breakdown.currencies;
-    const cashD = { USD: counted.USD - b.USD.cash.expected, SLSH: counted.SLSH - b.SLSH.cash.expected };
+    const cashD = { USD: counted.USD - expectedCash('USD'), SLSH: counted.SLSH - expectedCash('SLSH') };
     const diffs = { USD: cashD.USD - missSum('USD'), SLSH: cashD.SLSH - missSum('SLSH') };
     const rate = Number(p.rate) || null;
     const slshUsd = Math.abs(diffs.SLSH) < 0.5 ? 0 : rate ? diffs.SLSH / rate : null;
@@ -112,7 +140,9 @@ function CashoutForm({ onClose, prefill }) {
   async function handleSubmit(e) {
     e.preventDefault();
     setError('');
-    if (!zoneId || !cashierId || !startIso || !endIso) { setError(t('co2.form.required')); return; }
+    if (level === 1 && !isCashierRole && !receiverId) { setError(t('ho.form.receiverRequired')); return; }
+    const effectiveZone = level === 1 && level1Zone ? level1Zone : zoneId;
+    if (!effectiveZone || !cashierId || !startIso || !endIso) { setError(t('co2.form.required')); return; }
     const cash_count = {};
     for (const cur of CURRENCIES) {
       const c = counts[cur];
@@ -136,11 +166,15 @@ function CashoutForm({ onClose, prefill }) {
     if (estimate?.reasonRequired && !shortageReason.trim()) { setError(t('co2.form.reasonRequired')); return; }
     try {
       const result = await create.mutateAsync({
-        zone_id: parseInt(zoneId, 10), cashier_id: parseInt(cashierId, 10), period_start: startIso, period_end: endIso,
+        zone_id: parseInt(effectiveZone, 10), cashier_id: parseInt(cashierId, 10), period_start: startIso, period_end: endIso,
         cash_count, electronic_confirm, shortage_reason: shortageReason.trim() || undefined, remarks: remarks.trim() || undefined,
+        ...(level === 1 ? { level: 1, unapplied_received_ids: [...receivedIds], ...(isCashierRole ? {} : { receiver_user_id: parseInt(receiverId, 10) }) } : {}),
       });
       toast.success(t('fin.m.created', undefined, { number: result.data.cashout_number }));
-      if (groups.length) { setCreated(result.data); return; } // attach the merchant statement next
+      // Level 1: whoever creates it (the receiving cashier / the preparer) can never
+      // upload its statement (server STATEMENT_UPLOADER_CONFLICT), so the upload
+      // step would be a dead end — an independent user attaches it on the detail page.
+      if (groups.length && level !== 1) { setCreated(result.data); return; } // attach the merchant statement next
       onClose();
       navigate(`/financial/cashouts/${result.data.id}`);
     } catch (err) {
@@ -158,7 +192,7 @@ function CashoutForm({ onClose, prefill }) {
       open
       maxWidth="760px"
       onClose={create.isPending ? () => {} : onClose}
-      title={t('fin.new_cashout')}
+      title={level === 1 ? t('ho.form.title') : t('fin.new_cashout')}
       footer={<>
         <Button variant="secondary" onClick={onClose} disabled={create.isPending}>{t('common.cancel')}</Button>
         <Button type="submit" form="cashout-v2-form" disabled={create.isPending || !p || p.overlapsExistingCashout || p.periodInFuture}>
@@ -168,17 +202,29 @@ function CashoutForm({ onClose, prefill }) {
     >
       <form id="cashout-v2-form" onSubmit={handleSubmit} className="co-form">
         <div className="co-step"><b>{step.assign}</b>{t('co2.form.whoWhen')}</div>
+        {level === 1 && <div className="co-note">{t('ho.form.intro')}</div>}
         <div className="co-grid2">
+          {level === 1 && !isCashierRole && (
+            <label className="co-field">
+              <span>{t('ho.form.receiver')}</span>
+              <select className="co-input" value={receiverId} onChange={(e) => { setReceiverId(e.target.value); setCashierId(''); setReceivedIds(new Set()); }}>
+                <option value="">{t('fin.select_a_cashier')}</option>
+                {cashiers.map((c) => <option key={c.id} value={c.id}>{c.full_name || c.username}{c.zone ? ` — ${c.zone}` : ''}</option>)}
+              </select>
+            </label>
+          )}
           <label className="co-field">
-            <span>{t('fin.cashier')}</span>
+            <span>{level === 1 ? t('ho.form.collector') : t('fin.cashier')}</span>
             <select className="co-input" value={cashierId} onChange={(e) => pickCashier(e.target.value)}>
-              <option value="">{t('fin.select_a_cashier')}</option>
-              {cashiers.map((c) => <option key={c.id} value={c.id}>{c.full_name || c.username}{c.zone ? ` — ${c.zone}` : ''}</option>)}
+              <option value="">{level === 1 ? t('ho.form.selectCollector') : t('fin.select_a_cashier')}</option>
+              {level === 1
+                ? collectors.map((c) => <option key={c.id} value={c.id}>{c.full_name || c.username}</option>)
+                : cashiers.map((c) => <option key={c.id} value={c.id}>{c.full_name || c.username}{c.zone ? ` — ${c.zone}` : ''}</option>)}
             </select>
           </label>
           <label className="co-field">
             <span>{t('co2.district')}</span>
-            <select className="co-input" value={zoneId} onChange={(e) => setZoneId(e.target.value)}>
+            <select className="co-input" value={level === 1 && level1Zone ? level1Zone : zoneId} disabled={level === 1 && !!level1Zone} onChange={(e) => setZoneId(e.target.value)}>
               <option value="">{t('cust.select_a_zone')}</option>
               {zones.map((z) => <option key={z.id} value={z.id}>{z.name}</option>)}
             </select>
@@ -192,7 +238,7 @@ function CashoutForm({ onClose, prefill }) {
             <input type="datetime-local" step="1" className="co-input" value={periodEnd} onChange={(e) => setPeriodEnd(e.target.value)} />
           </label>
         </div>
-        {p?.overlapsExistingCashout && <div className="co-danger-box">{t('fin.this_cashier_already_has_a')}</div>}
+        {p?.overlapsExistingCashout && <div className="co-danger-box">{level === 1 ? t('ho.form.overlap') : t('fin.this_cashier_already_has_a')}</div>}
         {p?.periodInFuture && <div className="co-danger-box">{t('co2.form.future')}</div>}
         {preview.error && <div className="co-err">{preview.error.message}</div>}
         {assignment.data?.data && <CashoutAssignmentCard data={assignment.data.data} compact />}
@@ -220,6 +266,10 @@ function CashoutForm({ onClose, prefill }) {
           </div>
           {p.breakdown.debt?.count > 0 && <div className="co-note">{t('co2.debtNote', undefined, { n: p.breakdown.debt.count })}</div>}
 
+          {level === 1 && unappliedItems.length > 0 && (
+            <UnappliedReceive items={unappliedItems} received={receivedIds} onToggle={toggleReceived} />
+          )}
+
           {groups.length > 0 && (<>
             <div className="co-step"><b>{step.statement}</b>{t('co2.form.confirmElectronic')}</div>
             <div className="co-note">{t('co2.stmt.hint')}</div>
@@ -230,7 +280,7 @@ function CashoutForm({ onClose, prefill }) {
 
           <div className="co-step"><b>{step.cash}</b>{t('co2.form.countCash')}</div>
           {CURRENCIES.map((cur) => (
-            <CountBox key={cur} cur={cur} denoms={denoms[cur]} entry={counts[cur]} expected={p.breakdown.currencies[cur].cash.expected}
+            <CountBox key={cur} cur={cur} denoms={denoms[cur]} entry={counts[cur]} expected={expectedCash(cur)}
               total={counted[cur]} onChange={(patch) => setCount(cur, patch)} />
           ))}
 
@@ -238,9 +288,9 @@ function CashoutForm({ onClose, prefill }) {
             <div className={`co-result ${estimate.status}`}>
               <span className="t">{t(`co2.form.result.${estimate.status}`)}</span>
               <span className="co-note">
-                USD {fmtDiff(estimate.diffs.USD, 'USD')} · SLSH {fmtDiff(estimate.diffs.SLSH, 'SLSH')} · {t('co2.form.toleranceIs', undefined, { tol: fmtMoney(controls.tolerance_usd, 'USD') })}
+                USD {fmtDiff(estimate.diffs.USD, 'USD')} · SLSH {fmtDiff(estimate.diffs.SLSH, 'SLSH')} · {controlsHidden ? t('ho.form.exactHint') : t('co2.form.toleranceIs', undefined, { tol: fmtMoney(controls.tolerance_usd, 'USD') })}
               </span>
-              {estimate.needsAdmin && <span className="co-err"><AlertTriangle size={12} style={{ verticalAlign: '-2px' }} /> {t('co2.form.needsAdmin', undefined, { thr: fmtMoney(controls.admin_threshold_usd, 'USD') })}</span>}
+              {estimate.needsAdmin && !controlsHidden && <span className="co-err"><AlertTriangle size={12} style={{ verticalAlign: '-2px' }} /> {t('co2.form.needsAdmin', undefined, { thr: fmtMoney(controls.admin_threshold_usd, 'USD') })}</span>}
             </div>
           )}
           {estimate?.noRate && <div className="co-warn">{t('co2.form.noRate')}</div>}
@@ -260,6 +310,30 @@ function CashoutForm({ onClose, prefill }) {
         {error && <span className="co-err">{error}</span>}
       </form>
     </Modal>
+  );
+}
+
+// Level 1: the collector's open unapplied field collections. A CASH item can
+// be marked "received" (counted into this handover); electronic items are
+// shown for information (resolve them in the unapplied register).
+function UnappliedReceive({ items, received, onToggle }) {
+  const { t } = useI18n();
+  return (
+    <div className="co-stmt" role="group" aria-label={t('ho.form.unappliedTitle')}>
+      <div className="co-stmt-head"><strong>{t('ho.form.unappliedTitle')} <span className="co-muted">({items.length})</span></strong></div>
+      <div className="co-note" style={{ padding: '0 12px' }}>{t('ho.form.unappliedHint')}</div>
+      {items.map((u) => (
+        <div key={u.id} className={`co-stmt-row${received.has(u.id) || !u.receivable ? '' : ' miss'}`}>
+          <input type="checkbox" checked={received.has(u.id)} disabled={!u.receivable} onChange={() => onToggle(u.id)}
+            aria-label={t('ho.form.receiveItem', undefined, { id: u.id })} />
+          <div style={{ minWidth: 0 }}>
+            <div>#{u.id} · {u.customer_name || t('co2.ua.unknownCustomer')}</div>
+            <div className="who">{u.method.toUpperCase()}{u.reference_code ? ` · ${u.reference_code}` : ''} · {fmtDateTime(u.captured_at || u.created_at)}{u.receivable ? '' : ` · ${t('ho.form.notReceivable')}`}</div>
+          </div>
+          <span className="co-money" style={{ fontWeight: 800 }}>{fmtMoney(u.amount, u.currency)}</span>
+        </div>
+      ))}
+    </div>
   );
 }
 

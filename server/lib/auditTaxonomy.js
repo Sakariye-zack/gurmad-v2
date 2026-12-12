@@ -113,6 +113,11 @@ const TAXONOMY = {
   'cashout.statement_missing':   { category: 'Financial', severity: 'WARNING' },
   'cashout.statement_override':  { category: 'Financial', severity: 'WARNING' },
   'cashout.statement_void_override': { category: 'Financial', severity: 'WARNING' },
+  // Collector money chain, phase 2 — level-1 collector handovers.
+  'cashout.acknowledged':        { category: 'Financial', severity: 'INFO' },
+  'cashout.disputed':            { category: 'Financial', severity: 'WARNING' },
+  'cashout.auto_approved_on_acknowledgement': { category: 'Financial', severity: 'INFO' },
+  'cashout.ack_override':        { category: 'Financial', severity: 'WARNING' },
   'money_integrity.run':         { category: 'Financial', severity: 'INFO' },
   'cashout_shortage.cancel':     { category: 'Financial', severity: 'INFO' },
   'cashout.deposit_verify':      { category: 'Financial', severity: 'INFO' },
@@ -120,6 +125,12 @@ const TAXONOMY = {
   'cashout_deposit_account.create': { category: 'Financial', severity: 'INFO' },
   'cashout_deposit_account.update': { category: 'Financial', severity: 'INFO' },
   'exchange_rate.create':        { category: 'Financial', severity: 'INFO' },
+  // Collector money chain, phase 1 — payments taken in the field.
+  'collector.payment_recorded':  { category: 'Financial', severity: 'INFO' },
+  'collector.payment_rejected':  { category: 'Financial', severity: 'WARNING' },
+  'collector.zaad_requested':    { category: 'Financial', severity: 'INFO' },
+  'collector.payment_unapplied': { category: 'Financial', severity: 'WARNING' },
+  'collector.unapplied_resolved': { category: 'Financial', severity: 'WARNING' },
 
   // Cashout Documents
   'cashout.attachment_upload':  { category: 'Cashout Documents', severity: 'INFO' },

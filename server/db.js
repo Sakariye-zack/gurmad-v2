@@ -1939,7 +1939,9 @@ async function runMigrations() {
     { module: 'billing', roles: ['admin', 'cashier', 'gudoomiye', 'zone_accountant'] },
     { module: 'invoices', roles: ['admin', 'cashier', 'gudoomiye', 'zone_accountant'] },
     { module: 'debts', roles: ['admin', 'cashier', 'gudoomiye', 'zone_accountant', 'head_of_cashiers'] },
-    { module: 'cashouts', roles: ['admin', 'gudoomiye', 'zone_accountant', 'head_of_cashiers'] },
+    // cashier (collector money chain, phase 2): his own level-1 collector
+    // handovers only — routes/cashouts.js scopes every read to receiver = him.
+    { module: 'cashouts', roles: ['admin', 'gudoomiye', 'zone_accountant', 'head_of_cashiers', 'cashier'] },
     { module: 'exchange_rate', roles: ['admin', 'cashier'] },
     { module: 'employees', roles: ['admin', 'gudoomiye', 'zone_accountant'] },
     { module: 'attendance', roles: ['admin', 'gudoomiye', 'zone_accountant'] },
@@ -2193,6 +2195,100 @@ async function runMigrations() {
   await runDebtsV2Migrations();
   await runPortalActivationMigrations();
   await runMoneyIntegrityMigrations();
+  await runCollectorMoneyMigrations();
+  await runCashoutLevel1Migrations();
+}
+
+// ============================================================
+// Collector money chain, phase 2 — cashout level 1 (collector -> cashier
+// handover with the collector's acknowledgement). Additive and idempotent:
+// every existing cashout stays level 2 with ack_status 'not_required', so
+// nothing about a Head-of-Cashiers cashout changes.
+//   level                 1 = collector handover, 2 = cashier cashout
+//   receiver_user_id      level 1: the cashier who counted / received it
+//   ack_status            not_required (level 2) | pending | acknowledged | disputed
+//   acknowledged_by/_at   the collector's confirmation (subject only)
+//   ack_detail            what the collector confirmed (per-currency totals)
+//   dispute_note/_at      the collector's dispute
+//   ack_override_*        a gudoomiye / admin approved it WITHOUT acknowledgement
+//   auto_approved         approved by the system on acknowledgement
+//   covered_unapplied_ids open unapplied field collections received in cash
+//   settled_in_cashout_id phase 3: the level-2 cashout that consumed it
+// ============================================================
+async function runCashoutLevel1Migrations() {
+  await pool.query(`ALTER TABLE cashouts ADD COLUMN IF NOT EXISTS level SMALLINT NOT NULL DEFAULT 2;`);
+  await addCheckIfMissing('cashouts', 'cashouts_level_check', 'level IN (1, 2)');
+  await pool.query(`ALTER TABLE cashouts ADD COLUMN IF NOT EXISTS receiver_user_id INTEGER;`);
+  await pool.query(`ALTER TABLE cashouts ADD COLUMN IF NOT EXISTS ack_status VARCHAR(20) NOT NULL DEFAULT 'not_required';`);
+  await addCheckIfMissing('cashouts', 'cashouts_ack_status_check', `ack_status IN ('not_required', 'pending', 'acknowledged', 'disputed')`);
+  await pool.query(`ALTER TABLE cashouts ADD COLUMN IF NOT EXISTS acknowledged_by INTEGER;`);
+  await pool.query(`ALTER TABLE cashouts ADD COLUMN IF NOT EXISTS acknowledged_at TIMESTAMPTZ;`);
+  await pool.query(`ALTER TABLE cashouts ADD COLUMN IF NOT EXISTS ack_detail JSONB;`);
+  await pool.query(`ALTER TABLE cashouts ADD COLUMN IF NOT EXISTS dispute_note TEXT;`);
+  await pool.query(`ALTER TABLE cashouts ADD COLUMN IF NOT EXISTS disputed_at TIMESTAMPTZ;`);
+  await pool.query(`ALTER TABLE cashouts ADD COLUMN IF NOT EXISTS ack_override_reason TEXT;`);
+  await pool.query(`ALTER TABLE cashouts ADD COLUMN IF NOT EXISTS ack_override_by INTEGER;`);
+  await pool.query(`ALTER TABLE cashouts ADD COLUMN IF NOT EXISTS auto_approved BOOLEAN NOT NULL DEFAULT FALSE;`);
+  await pool.query(`ALTER TABLE cashouts ADD COLUMN IF NOT EXISTS covered_unapplied_ids INTEGER[];`);
+  await pool.query(`ALTER TABLE cashouts ADD COLUMN IF NOT EXISTS settled_in_cashout_id INTEGER REFERENCES cashouts(id) ON DELETE RESTRICT;`);
+  // Shape rules: a level-1 row always names its receiver and needs an
+  // acknowledgement state; a level-2 row never does.
+  await addCheckIfMissing('cashouts', 'cashouts_level1_receiver_check', 'level <> 1 OR receiver_user_id IS NOT NULL');
+  await addCheckIfMissing('cashouts', 'cashouts_level_ack_check', `(level = 1 AND ack_status <> 'not_required') OR (level = 2 AND ack_status = 'not_required')`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS idx_cashouts_level1_receiver ON cashouts(receiver_user_id, created_at DESC) WHERE level = 1;`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS idx_cashouts_level1_pending_ack ON cashouts(created_at) WHERE level = 1 AND status = 'pending' AND ack_status = 'pending';`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS idx_cashouts_covered_unapplied ON cashouts USING GIN (covered_unapplied_ids);`);
+}
+
+// ============================================================
+// Collector money chain, phase 1 — collector field collection.
+// Additive and idempotent. A collector-recorded payment keeps
+// payments.cashier_id meaning "recorded_by" (the collector's user id) and
+// carries channel 'collector'. client_action_uuid is the offline action
+// uuid the collector app generated: UNIQUE per recording user, so a replay
+// of the same action can never create a second payment. client_captured_at
+// is the device time the payment was taken in the field (informational —
+// every money period still uses created_at, the server time it was
+// recorded).
+// ============================================================
+async function runCollectorMoneyMigrations() {
+  await pool.query(`ALTER TABLE payments ADD COLUMN IF NOT EXISTS client_action_uuid UUID;`);
+  await pool.query(`ALTER TABLE payments ADD COLUMN IF NOT EXISTS client_captured_at TIMESTAMPTZ;`);
+  await pool.query(`CREATE UNIQUE INDEX IF NOT EXISTS uq_payments_client_action ON payments(cashier_id, client_action_uuid) WHERE client_action_uuid IS NOT NULL;`);
+  // "My collections" / "to hand over": one collector's payments by day.
+  await pool.query(`CREATE INDEX IF NOT EXISTS idx_payments_collector_day ON payments(cashier_id, created_at) WHERE channel = 'collector';`);
+  // Offline field collections the server could NOT apply on replay (customer
+  // left the list, already paid, overpayment, ...). The collector still holds
+  // that money, so it never vanishes: it is kept here — idempotent per
+  // (collector, action uuid) — counted in his "to hand over" and in
+  // "Collectors holding cash", and stays 'open' until an admin or a cashier
+  // in scope resolves it with a note (applied manually / returned). The
+  // invoice / debt ids are kept as sent (no FK: they may not exist).
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS field_collections_unapplied (
+      id SERIAL PRIMARY KEY,
+      collector_user_id INTEGER NOT NULL REFERENCES v2_users(id) ON DELETE RESTRICT,
+      action_uuid UUID NOT NULL,
+      customer_id INTEGER REFERENCES customers(id) ON DELETE SET NULL,
+      invoice_id INTEGER,
+      debt_id INTEGER,
+      amount NUMERIC NOT NULL CHECK (amount > 0),
+      currency VARCHAR(4) NOT NULL CHECK (currency IN ('USD', 'SLSH')),
+      method VARCHAR(10) NOT NULL CHECK (method IN ('cash', 'edahab', 'zaad')),
+      reference_code VARCHAR(50),
+      captured_at TIMESTAMPTZ,
+      reject_code VARCHAR(40) NOT NULL,
+      reject_message TEXT,
+      status VARCHAR(10) NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'resolved')),
+      resolved_by INTEGER REFERENCES v2_users(id) ON DELETE SET NULL,
+      resolved_at TIMESTAMPTZ,
+      resolution_note TEXT,
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE (collector_user_id, action_uuid),
+      CHECK (status <> 'resolved' OR (resolved_by IS NOT NULL AND resolved_at IS NOT NULL AND resolution_note IS NOT NULL))
+    );
+  `);
+  await pool.query(`CREATE INDEX IF NOT EXISTS idx_fcu_open ON field_collections_unapplied(collector_user_id) WHERE status = 'open';`);
 }
 
 // Risk fix 8 — money integrity checker: one state row with the latest run

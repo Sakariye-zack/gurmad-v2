@@ -3,11 +3,16 @@
 // POST /api/v2/collection-sync/replay endpoint exactly as-is — no second
 // sync engine, no duplicated status-transition logic (that lives entirely
 // server-side in applyBatchCustomerStatusChange, untouched).
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiClient } from '../../lib/apiClient.js';
 import {
-  addQueueEntry, getAllQueueEntries, removeQueueEntry, updateQueueEntryOutcome, updateQueueEntryFields, clearOrphanedEntries,
+  addQueueEntry, getAllQueueEntries, removeQueueEntry, updateQueueEntryOutcome, updateQueueEntryFields, clearOrphanedEntries, isSettledPayment,
 } from '../lib/collectorStore.js';
+import { currentKeyOwnerId } from '../lib/collectorCrypto.js';
+
+// While anything is waiting (online), retry on this timer — a payment must
+// not sit on the phone until the next connectivity change (P2-8).
+const RETRY_INTERVAL_MS = 60 * 1000;
 
 // Locked outcome vocabulary (§9 of Decisions) — never renamed/expanded here.
 const TERMINAL_OUTCOMES = new Set(['accepted', 'already_applied', 'rejected_stale', 'rejected_invalid_state', 'rejected_geofence', 'rejected_no_gps']);
@@ -32,12 +37,18 @@ function makeUuid() {
 export function useSyncQueue({ onRequiresReauth, onStaleOrInvalid } = {}) {
   const [entries, setEntries] = useState([]);
   const [orphanedCount, setOrphanedCount] = useState(0);
+  const [orphanedPayments, setOrphanedPayments] = useState([]);
   const [syncing, setSyncing] = useState(false);
+  const retryTimer = useRef(null);
+  // The latest trySync, for callbacks declared above it (captureAction,
+  // queuePayment) — avoids calling a stale first-render closure.
+  const trySyncRef = useRef(null);
 
   const reloadFromStore = useCallback(async () => {
-    const { entries: e, orphanedCount: o } = await getAllQueueEntries();
+    const { entries: e, orphanedCount: o, orphanedPayments: op } = await getAllQueueEntries();
     setEntries(e);
     setOrphanedCount(o);
+    setOrphanedPayments(op);
   }, []);
 
   useEffect(() => { reloadFromStore(); }, [reloadFromStore]);
@@ -80,9 +91,32 @@ export function useSyncQueue({ onRequiresReauth, onStaleOrInvalid } = {}) {
     };
     await addQueueEntry(entry);
     await reloadFromStore();
-    if (navigator.onLine) trySync();
+    if (navigator.onLine) trySyncRef.current?.();
     return action_uuid;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reloadFromStore]);
+
+  // Collector money (phase 1): queue one field payment ('payment.record')
+  // in the same encrypted queue, with the action_uuid the screen already
+  // used for its online attempt (if any) — the server's UNIQUE
+  // (cashier_id, client_action_uuid) makes a replay of an action that did
+  // reach the server return the original payment, never a second one.
+  // payment: { action_uuid, captured_at, invoice_id|null, debt_id|null,
+  //   amount, currency, method, reference_code, customer_id, customer_name,
+  //   target_label }
+  const queuePayment = useCallback(async (payment) => {
+    const entry = {
+      ...payment,
+      owner_id: currentKeyOwnerId(),
+      action_type: 'payment.record',
+      sync_state: 'captured',
+      last_outcome: null,
+      last_code: null,
+      receipt: null,
+    };
+    await addQueueEntry(entry);
+    await reloadFromStore();
+    if (navigator.onLine) trySyncRef.current?.();
+    return entry.action_uuid;
   }, [reloadFromStore]);
 
   // Decode a base64 string back into a Blob for the multipart upload —
@@ -126,11 +160,23 @@ export function useSyncQueue({ onRequiresReauth, onStaleOrInvalid } = {}) {
   const trySync = useCallback(async () => {
     if (syncing) return;
     const { entries: pending } = await getAllQueueEntries();
-    const toSend = pending.filter((e) => e.sync_state !== 'synced_terminal');
+    // A rejected payment the server has not acknowledged as kept (unapplied)
+    // is sent again: its replay returns the stored acknowledgement.
+    const toSend = pending.filter((e) => e.sync_state !== 'synced_terminal' || (e.action_type === 'payment.record' && !isSettledPayment(e)));
     if (toSend.length === 0) return;
     setSyncing(true);
     try {
-      const actions = toSend.map((e) => ({
+      const actions = toSend.map((e) => (e.action_type === 'payment.record' ? {
+        action_uuid: e.action_uuid,
+        action_type: e.action_type,
+        invoice_id: e.invoice_id ?? null,
+        debt_id: e.debt_id ?? null,
+        amount: e.amount,
+        currency: e.currency,
+        method: e.method,
+        reference_code: e.reference_code ?? null,
+        captured_at: e.captured_at,
+      } : {
         action_uuid: e.action_uuid,
         action_type: e.action_type,
         batch_id: e.batch_id,
@@ -146,6 +192,29 @@ export function useSyncQueue({ onRequiresReauth, onStaleOrInvalid } = {}) {
       }));
       const res = await apiClient.post('/v2/collection-sync/replay', { actions });
       for (const result of res.results) {
+        const sent = toSend.find((e) => e.action_uuid === result.action_uuid);
+        if (sent && sent.action_type === 'payment.record') {
+          // A payment's terminal outcome keeps the server's receipt (accepted /
+          // already applied) or its rejection code; it never triggers the
+          // visit-list navigation below. technical_error (incl. RATE_LIMITED)
+          // stays queued for the next sync.
+          if (TERMINAL_OUTCOMES.has(result.outcome)) {
+            // `unapplied`: a rejected payment the server KEPT (the collector
+            // still holds that money) — the acknowledgement that lets the
+            // entry be cleared later.
+            await updateQueueEntryFields(result.action_uuid, {
+              sync_state: 'synced_terminal', last_outcome: result.outcome, last_code: result.code || null,
+              receipt: result.data || null, unapplied: result.unapplied || null,
+            });
+          } else if (result.outcome === 'technical_error') {
+            await updateQueueEntryFields(result.action_uuid, { sync_state: 'captured', last_outcome: 'technical_error', last_code: result.code || null });
+            if (result.code === 'RATE_LIMITED' && result.retry_after_sec > 0) {
+              clearTimeout(retryTimer.current);
+              retryTimer.current = setTimeout(() => trySyncRef.current?.(), Math.min(result.retry_after_sec, 3600) * 1000);
+            }
+          }
+          continue;
+        }
         if (TERMINAL_OUTCOMES.has(result.outcome)) {
           await updateQueueEntryOutcome(result.action_uuid, 'synced_terminal', localOutcome(result));
           if (result.outcome === 'rejected_stale' || result.outcome === 'rejected_invalid_state') {
@@ -192,6 +261,15 @@ export function useSyncQueue({ onRequiresReauth, onStaleOrInvalid } = {}) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [syncing, onRequiresReauth, onStaleOrInvalid, reloadFromStore]);
 
+  useEffect(() => { trySyncRef.current = trySync; }, [trySync]);
+
+  // Trigger once when the app opens online, so a payment queued in an
+  // earlier session (app closed while offline) is not left waiting for the
+  // next connectivity change.
+  useEffect(() => {
+    if (navigator.onLine) trySyncRef.current?.();
+  }, []);
+
   // Trigger on network restoration — no polling.
   useEffect(() => {
     const onOnline = () => trySync();
@@ -200,9 +278,36 @@ export function useSyncQueue({ onRequiresReauth, onStaleOrInvalid } = {}) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [trySync]);
 
+  // Retry on a timer while online and something is still waiting.
+  const waitingCount = entries.filter((e) => e.sync_state !== 'synced_terminal').length;
+  useEffect(() => {
+    if (waitingCount === 0) return undefined;
+    const id = setInterval(() => { if (navigator.onLine) trySyncRef.current?.(); }, RETRY_INTERVAL_MS);
+    return () => clearInterval(id);
+  }, [waitingCount]);
+  useEffect(() => () => clearTimeout(retryTimer.current), []);
+
+  // A payment may only be cleared once the server answered for it
+  // (recorded, or rejected and kept as unapplied) — never before.
   const dismissTerminalEntry = useCallback(async (action_uuid) => {
+    const entry = entries.find((e) => e.action_uuid === action_uuid);
+    if (entry && !isSettledPayment(entry)) return false;
     await removeQueueEntry(action_uuid);
     await reloadFromStore();
+    return true;
+  }, [entries, reloadFromStore]);
+
+  // Logout guard (P1-2): try to sync, then report the current user's
+  // payments the server has not acknowledged (readable ones, and unreadable
+  // ones tagged with his user id). Logout is blocked while any remain.
+  const unsyncedPaymentsForLogout = useCallback(async () => {
+    if (navigator.onLine) { try { await trySyncRef.current?.(); } catch { /* reported below */ } }
+    const { entries: e, orphanedPayments: op } = await getAllQueueEntries();
+    const me = currentKeyOwnerId();
+    const mine = e.filter((x) => x.action_type === 'payment.record' && !isSettledPayment(x));
+    const unreadable = op.filter((x) => x.owner === me).length;
+    await reloadFromStore();
+    return { entries: mine, unreadable };
   }, [reloadFromStore]);
 
   const dismissOrphaned = useCallback(async () => {
@@ -210,7 +315,11 @@ export function useSyncQueue({ onRequiresReauth, onStaleOrInvalid } = {}) {
     await reloadFromStore();
   }, [reloadFromStore]);
 
-  const activeCount = entries.filter((e) => e.sync_state !== 'synced_terminal' || !TERMINAL_OUTCOMES.has(e.last_outcome)).length;
+  const activeCount = entries.filter((e) => e.sync_state !== 'synced_terminal' || !TERMINAL_OUTCOMES.has(e.last_outcome)
+    || (e.action_type === 'payment.record' && !isSettledPayment(e))).length;
 
-  return { entries, orphanedCount, syncing, activeCount, captureAction, trySync, dismissTerminalEntry, dismissOrphaned, reloadFromStore };
+  return {
+    entries, orphanedCount, orphanedPayments, syncing, activeCount, captureAction, queuePayment, trySync,
+    dismissTerminalEntry, dismissOrphaned, reloadFromStore, unsyncedPaymentsForLogout,
+  };
 }

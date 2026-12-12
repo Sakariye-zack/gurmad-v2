@@ -7,6 +7,7 @@ import { useAuth } from '../../auth/AuthContext.jsx';
 import { purgeAllLocalData } from '../lib/collectorStore.js';
 import { discardKey } from '../lib/collectorCrypto.js';
 import { useI18n } from '../../i18n/I18nContext.jsx';
+import UnsyncedPaymentsDialog, { useLogoutGuard } from './UnsyncedPaymentsDialog.jsx';
 
 // Screen 6.7 + 6.8 (Decisions §17). 6.7 reuses the existing, unmodified
 // AccountSecurity page component exactly as-is (Discovery §12 confirmed it
@@ -22,8 +23,11 @@ export default function AccountScreen() {
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
 
+  const guard = useLogoutGuard();
   const doLogout = async () => {
     setLoggingOut(true);
+    // Unacknowledged payments block the logout (security review P1-2).
+    if (!(await guard.check())) { setLoggingOut(false); setConfirmOpen(false); return; }
     try {
       await purgeAllLocalData(); // §6.8 — must never leave protected data behind, even if this throws below
     } catch {
@@ -55,6 +59,11 @@ export default function AccountScreen() {
         confirmLabel={t('collector.logout')}
         danger
         isLoading={loggingOut}
+      />
+      <UnsyncedPaymentsDialog
+        blocked={guard.blocked}
+        onClose={() => guard.setBlocked(null)}
+        onRecheck={async () => { if (await guard.check()) guard.setBlocked(null); }}
       />
     </div>
   );

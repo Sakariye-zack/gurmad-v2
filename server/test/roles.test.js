@@ -4,7 +4,8 @@ const { api, setupWorld } = require('./helpers');
 
 // path -> role -> expected HTTP status for a plain GET (200 allowed, 403 forbidden)
 const MATRIX = {
-  '/cashouts': { admin: 200, gudoomiye: 200, accountant: 200, head: 200, cashier: 403, collector: 403 },
+  // cashier 200 (phase 2): lists ONLY the level-1 handovers he received (empty here).
+  '/cashouts': { admin: 200, gudoomiye: 200, accountant: 200, head: 200, cashier: 200, collector: 403 },
   '/exchange-rates': { admin: 200, cashier: 200, collector: 403, gudoomiye: 403 },
   '/employees': { admin: 200, gudoomiye: 200, accountant: 200, head: 403, cashier: 403, collector: 403 },
   '/payroll-periods': { admin: 200, gudoomiye: 200, accountant: 200, head: 200, cashier: 403, collector: 403 },

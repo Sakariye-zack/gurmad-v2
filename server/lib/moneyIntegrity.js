@@ -156,13 +156,15 @@ async function checkStandaloneDebts(db) {
 
 // (5) Cashouts: a non-void cashout's stored expected_amount equals the
 // recomputation from its covered_payment_ids (same SUM(amount_usd) over the
-// exact ids as computeExpectedForPeriod); no payment is covered by two live
-// (pending / approved) cashouts.
+// exact ids as computeExpectedForPeriod) — for a level-1 handover plus the
+// stored USD value of the unapplied cash items it took over; no payment is
+// covered by two live (pending / approved) cashouts of either level.
 async function checkCashouts(db) {
   const out = [];
   const r = await db.query(
     `SELECT co.id, co.cashout_number, co.expected_amount,
-            (SELECT COALESCE(SUM(p.amount_usd), 0) FROM payments p WHERE p.id = ANY(co.covered_payment_ids)) AS recomputed,
+            (SELECT COALESCE(SUM(p.amount_usd), 0) FROM payments p WHERE p.id = ANY(co.covered_payment_ids))
+              + COALESCE((co.breakdown->'unapplied'->>'usd_total')::numeric, 0) AS recomputed,
             (SELECT COUNT(*) FROM payments p WHERE p.id = ANY(co.covered_payment_ids))::int AS found,
             cardinality(co.covered_payment_ids) AS covered
      FROM cashouts co WHERE co.status <> 'voided' AND co.covered_payment_ids IS NOT NULL ORDER BY co.id`);
@@ -181,6 +183,56 @@ async function checkCashouts(db) {
   for (const p of d.rows) {
     out.push({ check: 'cashout_double_cover', entity: 'payment', id: p.pid, link: `/financial/cashouts/${p.cashout_ids[0]}`,
       message: `Payment #${p.pid} is covered by ${p.cashout_ids.length} live cashouts (${p.numbers.join(', ')}).`, data: { cashout_ids: p.cashout_ids } });
+  }
+  return out;
+}
+
+// (5b) Level-1 collector handovers (collector money chain, phase 2):
+//   - an unapplied field collection is taken over by at most one live
+//     handover, and only by a handover of its own collector;
+//   - acknowledgement consistency: an APPROVED level-1 handover was
+//     acknowledged by the collector, or approved with an audited override
+//     reason; an auto-approved one was acknowledged; the acknowledger is the
+//     subject collector and never the person who counted / received it;
+//   - the receiver is never the subject.
+async function checkHandovers(db) {
+  const out = [];
+  const d = await db.query(
+    `SELECT x.fid, array_agg(x.id ORDER BY x.id) AS cashout_ids, array_agg(x.cashout_number ORDER BY x.id) AS numbers
+     FROM (SELECT co.id, co.cashout_number, unnest(co.covered_unapplied_ids) AS fid FROM cashouts co
+           WHERE co.status IN ('pending', 'approved') AND co.covered_unapplied_ids IS NOT NULL) x
+     GROUP BY x.fid HAVING COUNT(DISTINCT x.id) > 1 ORDER BY x.fid LIMIT ${MAX_PER_CHECK}`);
+  for (const f of d.rows) {
+    out.push({ check: 'handover_unapplied_double', entity: 'field_collection_unapplied', id: f.fid, link: `/financial/cashouts/${f.cashout_ids[0]}`,
+      message: `Unapplied field collection #${f.fid} is taken over by ${f.cashout_ids.length} live handovers (${f.numbers.join(', ')}).`, data: { cashout_ids: f.cashout_ids } });
+  }
+  const foreign = await db.query(
+    `SELECT co.id, co.cashout_number, f.id AS fid, f.collector_user_id
+     FROM cashouts co CROSS JOIN LATERAL unnest(co.covered_unapplied_ids) AS u(fid)
+     LEFT JOIN field_collections_unapplied f ON f.id = u.fid
+     WHERE co.status <> 'voided' AND co.covered_unapplied_ids IS NOT NULL AND (f.id IS NULL OR f.collector_user_id <> co.cashier_id)
+     ORDER BY co.id LIMIT ${MAX_PER_CHECK}`);
+  for (const c of foreign.rows) {
+    out.push({ check: 'handover_unapplied_foreign', entity: 'cashout', id: c.id, link: `/financial/cashouts/${c.id}`,
+      message: `Handover ${c.cashout_number} takes over unapplied item #${c.fid ?? '?'}, which ${c.fid === null ? 'does not exist' : 'belongs to another collector'}.`, data: { collector_user_id: c.collector_user_id } });
+  }
+  const ack = await db.query(
+    `SELECT id, cashout_number, status, ack_status, auto_approved, acknowledged_by, cashier_id, receiver_user_id, head_of_cashiers_id, ack_override_reason
+     FROM cashouts
+     WHERE level = 1 AND (
+       (status = 'approved' AND ack_status <> 'acknowledged' AND ack_override_reason IS NULL)
+       OR (auto_approved AND ack_status <> 'acknowledged')
+       OR (ack_status = 'acknowledged' AND (acknowledged_by IS DISTINCT FROM cashier_id OR acknowledged_by = receiver_user_id OR acknowledged_by = head_of_cashiers_id))
+       OR receiver_user_id = cashier_id)
+     ORDER BY id LIMIT ${MAX_PER_CHECK}`);
+  for (const c of ack.rows) {
+    let why;
+    if (c.receiver_user_id === c.cashier_id) why = 'its receiver is its own collector';
+    else if (c.status === 'approved' && c.ack_status !== 'acknowledged' && !c.ack_override_reason) why = `it is approved but the collector's acknowledgement is '${c.ack_status}' and there is no override reason`;
+    else if (c.auto_approved && c.ack_status !== 'acknowledged') why = 'it was auto-approved without an acknowledgement';
+    else why = 'it was acknowledged by someone other than its collector, or by the person who counted it';
+    out.push({ check: 'handover_ack', entity: 'cashout', id: c.id, link: `/financial/cashouts/${c.id}`,
+      message: `Handover ${c.cashout_number}: ${why}.`, data: { status: c.status, ack_status: c.ack_status } });
   }
   return out;
 }
@@ -259,6 +311,7 @@ const CHECKS = [
   ['auto_debt', checkAutoDebts],
   ['standalone_debt', checkStandaloneDebts],
   ['cashouts', checkCashouts],
+  ['handovers', checkHandovers],
   ['conversion_link', checkConversionLinks],
   ['zaad_stuck', checkZaadAttempts],
   ['deposit_excess', checkDeposits],
@@ -352,5 +405,5 @@ function startMonitor() {
 
 module.exports = {
   runIntegrityChecks, runAndStore, latestStored, checkAndNotify, startMonitor, hashViolations, violationKey,
-  checkPaymentTargets, checkInvoices, checkAutoDebts, checkStandaloneDebts, checkCashouts, checkConversionLinks, checkZaadAttempts, checkDeposits,
+  checkPaymentTargets, checkInvoices, checkAutoDebts, checkStandaloneDebts, checkCashouts, checkHandovers, checkConversionLinks, checkZaadAttempts, checkDeposits,
 };
