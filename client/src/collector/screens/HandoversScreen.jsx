@@ -77,7 +77,7 @@ export default function HandoversScreen() {
               </div>
               <Button variant="secondary" style={{ width: '100%', minHeight: 48, marginTop: 10 }} disabled={!online} onClick={() => { setWithdrawing(h); setDialogError(''); }}>{t('ho.app.withdraw')}</Button>
             </>
-          ) : (
+          ) : h.ack_status !== 'pending' ? null : ( // already confirmed: nothing left to answer, only the manager's approval
             <div style={{ display: 'flex', gap: 10, marginTop: 12 }}>
               <Button variant="secondary" style={{ flex: 1, minHeight: 48 }} disabled={!online} onClick={() => { setDisputing(h); setNote(''); setDialogError(''); }}>{t('ho.app.dispute')}</Button>
               <Button style={{ flex: 1, minHeight: 48 }} icon={CheckCircle2} disabled={!online} onClick={() => { setConfirming(h); setDialogError(''); }}>{t('ho.app.confirm')}</Button>

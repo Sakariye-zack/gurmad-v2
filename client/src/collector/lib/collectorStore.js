@@ -144,7 +144,11 @@ export async function getAllQueueEntries() {
     const plain = await decryptValue(row.encrypted);
     if (plain) entries.push(plain);
     else {
-      orphanedCount += 1;
+      // A SETTLED payment row (the server already holds it and its receipt) is
+      // only local history: not being able to read it is not a lost visit, so
+      // it must not raise the "visit could not be recovered" notice.
+      const settledPayment = row.meta && row.meta.kind === 'payment' && row.meta.settled;
+      if (!settledPayment) orphanedCount += 1;
       if (keepsRow(row)) orphanedPayments.push({ owner: row.meta.owner });
     }
   }
