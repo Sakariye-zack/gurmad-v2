@@ -322,7 +322,7 @@ function UnappliedPanel({ query, canResolve }) {
             <Person name={r.collector_name} id={r.collector_user_id} sub={r.customer_name ? `${r.customer_name} · ${r.customer_number || ''}` : t('co2.ua.unknownCustomer')} />
             <div>
               <div className="co-unc-amt">{fmtMoney(r.amount, r.currency)}</div>
-              <div className="co-unc-meta">{r.method}{r.reference_code ? ` · ${r.reference_code}` : ''}</div>
+              <div className="co-unc-meta">{t(`co2.m.${r.method}`, r.method)}{r.reference_code ? ` · ${r.reference_code}` : ''}</div>
             </div>
             <div className="co-unc-cnt">
               <div className="co-unc-meta co-old">{r.reject_code}</div>

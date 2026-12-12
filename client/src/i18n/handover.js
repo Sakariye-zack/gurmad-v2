@@ -3,6 +3,15 @@
 // the handover card / print preview, and the collector app's Handovers screen.
 export const HANDOVER = {
   'nav.myCollectors': { en: 'My collectors', so: 'Ururiyayaasheyda' },
+  'co2.tl.cashout.acknowledged': { en: 'Collector confirmed the handover', so: 'Ururiyuhu wuu xaqiijiyay wareejinta' },
+  'co2.tl.cashout.disputed': { en: 'Collector disputed the handover', so: 'Ururiyuhu wuu diiday wareejinta' },
+  'co2.tl.cashout.dispute_withdrawn': { en: 'Collector withdrew the dispute', so: 'Ururiyuhu wuu ka noqday diidmada' },
+  'co2.tl.cashout.auto_approved_on_acknowledgement': { en: 'Approved automatically after the collector confirmed', so: 'Si toos ah ayaa loo ansixiyay ka dib xaqiijinta ururiyaha' },
+  'co2.tl.cashout.ack_override': { en: 'Approved without the collector\'s confirmation', so: 'La ansixiyay iyadoo aan ururiyaha xaqiijin' },
+  'co2.tl.cashout.statement_missing': { en: 'Created without a merchant statement', so: 'La sameeyay bayaan ganacsade la\'aan' },
+  'co2.tl.cashout.statement_override': { en: 'Approved without a merchant statement', so: 'La ansixiyay bayaan ganacsade la\'aan' },
+  'co2.tl.cashout.statement_void_override': { en: 'Approved after the statement was removed', so: 'La ansixiyay ka dib marka bayaanka la saaray' },
+  'co2.tl.cashout_shortage.cancel': { en: 'Shortage cancelled', so: 'Dhimista waa la joojiyay' },
 
   // Level / acknowledgement chips
   'ho.level': { en: 'Level', so: 'Heerka' },

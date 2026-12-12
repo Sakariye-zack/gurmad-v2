@@ -33,7 +33,7 @@ export default function MyCollectorsPage() {
   return (
     <div>
       <PageHeader icon={UserCircle2} title={t('nav.myCollectors')} subtitle={t('ho.mc.subtitle')} />
-      <div className="co-filters">
+      <div className="co-filters mc-filters">
         <label className="co-field" style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
           <CalendarDays size={15} aria-hidden="true" /><span>{t('co2.list.from')}</span>
           <input type="date" className="co-input" value={range.from} max={range.to || undefined} onChange={(e) => setRange((r) => ({ ...r, from: e.target.value }))} />
@@ -90,7 +90,7 @@ export default function MyCollectorsPage() {
                   <ul className="mc-list">
                     {c.unapplied_items.map((u) => (
                       <li key={u.id}>
-                        <span><b>{fmtMoney(u.amount, u.currency)}</b> · {u.customer_name || t('co2.ua.unknownCustomer')} · {u.method}{u.reference_code ? ` ${u.reference_code}` : ''}<br /><span className="co-muted">{u.reject_code} · {fmtDateTime(u.captured_at || u.created_at)}</span></span>
+                        <span><b>{fmtMoney(u.amount, u.currency)}</b> · {u.customer_name || t('co2.ua.unknownCustomer')} · {t(`co2.m.${u.method}`, u.method)}{u.reference_code ? ` ${u.reference_code}` : ''}<br /><span className="co-muted">{u.reject_code} · {fmtDateTime(u.captured_at || u.created_at)}</span></span>
                         {u.in_handover
                           ? <Chip tone="info" flat>{t('ho.mc.inHandover')}</Chip>
                           : <Chip tone="warning" flat title={t('ho.mc.resolveHint')}>{t('ho.mc.receiveOrAsk')}</Chip>}
@@ -148,11 +148,12 @@ export default function MyCollectorsPage() {
 }
 
 function Figure({ label, value }) {
+  const { t } = useI18n();
   return (
     <div className="mc-fig">
       <div className="mc-k">{label}</div>
       <div className="mc-v">{fmtPair(value.by_currency, fmtMoney(0, 'USD'))}</div>
-      <div className="co-unc-meta">{['USD', 'SLSH'].flatMap((cur) => ['cash', 'zaad', 'edahab'].map((m) => ({ cur, m, v: value.by_method[cur][m] }))).filter((x) => x.v > 0).map((x) => `${x.m} ${fmtMoney(x.v, x.cur)}`).join(' · ') || '—'}</div>
+      <div className="co-unc-meta">{['USD', 'SLSH'].flatMap((cur) => ['cash', 'zaad', 'edahab'].map((m) => ({ cur, m, v: value.by_method[cur][m] }))).filter((x) => x.v > 0).map((x) => `${t(`co2.m.${x.m}`, x.m)} ${fmtMoney(x.v, x.cur)}`).join(' · ') || '—'}</div>
     </div>
   );
 }

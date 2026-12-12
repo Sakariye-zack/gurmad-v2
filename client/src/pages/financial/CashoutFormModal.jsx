@@ -171,7 +171,10 @@ function CashoutForm({ onClose, prefill }) {
         ...(level === 1 ? { level: 1, unapplied_received_ids: [...receivedIds], ...(isCashierRole ? {} : { receiver_user_id: parseInt(receiverId, 10) }) } : {}),
       });
       toast.success(t('fin.m.created', undefined, { number: result.data.cashout_number }));
-      if (groups.length) { setCreated(result.data); return; } // attach the merchant statement next
+      // Level 1: whoever creates it (the receiving cashier / the preparer) can never
+      // upload its statement (server STATEMENT_UPLOADER_CONFLICT), so the upload
+      // step would be a dead end — an independent user attaches it on the detail page.
+      if (groups.length && level !== 1) { setCreated(result.data); return; } // attach the merchant statement next
       onClose();
       navigate(`/financial/cashouts/${result.data.id}`);
     } catch (err) {

@@ -21,3 +21,9 @@
 .mc-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .mc-foot { display: flex; justify-content: flex-end; }
 .mc-foot button { min-height: 44px; }
+
+/* Narrow phones: the From / To date fields stack instead of overlapping. */
+@media (max-width: 520px) {
+  .co-filters.mc-filters { grid-template-columns: 1fr; }
+  .co-filters.mc-filters .co-input { min-width: 0; flex: 1; }
+}
