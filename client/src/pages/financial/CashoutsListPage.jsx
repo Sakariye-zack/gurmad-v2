@@ -11,13 +11,23 @@ import { fmtDate, fmtDateTime } from './financeUtils.js';
 import { fmtMoney, fmtPair, varianceOf, ageDays } from './cashoutUtils.js';
 import { StatusChip, DepositChip, VarianceChip, NeedsAdminChip, Person } from './CashoutBits.jsx';
 import CashoutFormModal from './CashoutFormModal.jsx';
+import CashierHandoversPage from './CashierHandoversPage.jsx';
+import { LevelChip, AckChip } from './HandoverBits.jsx';
 import './cashout.css';
 
 const STATUSES = ['pending', 'approved', 'rejected', 'voided'];
 const DEPOSIT_STATUSES = ['not_deposited', 'partial', 'deposited', 'verified', 'variance', 'not_required'];
-const EMPTY_FILTERS = { status: '', q: '', zone_id: '', cashier_id: '', date_from: '', date_to: '', deposit_status: '', needs_admin: '', has_shortage: '' };
+const EMPTY_FILTERS = { level: '', ack_status: '', status: '', q: '', zone_id: '', cashier_id: '', date_from: '', date_to: '', deposit_status: '', needs_admin: '', has_shortage: '' };
 
+// The Cashier / Group leader has a different Cashout page (only his own
+// level-1 collector handovers). Everyone else keeps the staff page.
 export default function CashoutsListPage() {
+  const { user } = useAuth();
+  if ((user?.role || '').toLowerCase() === 'cashier') return <CashierHandoversPage />;
+  return <StaffCashoutsPage />;
+}
+
+function StaffCashoutsPage() {
   const { t } = useI18n();
   const { user } = useAuth();
   const navigate = useNavigate();
@@ -115,6 +125,9 @@ export default function CashoutsListPage() {
         {STATUSES.map((st) => (
           <button key={st} type="button" className="co-fchip" aria-pressed={filters.status === st} onClick={() => set({ status: filters.status === st ? '' : st })}>{t(`status.${st}`)}</button>
         ))}
+        <button type="button" className="co-fchip" aria-pressed={filters.level === '1'} onClick={() => set({ level: filters.level === '1' ? '' : '1' })}>{t('ho.level1')}</button>
+        <button type="button" className="co-fchip" aria-pressed={filters.level === '2'} onClick={() => set({ level: filters.level === '2' ? '' : '2' })}>{t('ho.level2')}</button>
+        <button type="button" className="co-fchip" aria-pressed={filters.ack_status === 'disputed'} onClick={() => set({ ack_status: filters.ack_status === 'disputed' ? '' : 'disputed', level: '1' })}>{t('ho.chip.disputed')}</button>
         {anyFilter && <button type="button" className="co-fchip" onClick={() => setFilters(EMPTY_FILTERS)}>{t('co2.list.clear')}</button>}
       </div>
 
@@ -142,8 +155,8 @@ export default function CashoutsListPage() {
                     <td className="r co-money">{expectedText(co)}</td>
                     <td className="r co-money">{receivedText(co)}</td>
                     <td><ResultCell co={co} /></td>
-                    <td><span style={{ display: 'inline-flex', gap: '6px', flexWrap: 'wrap' }}><StatusChip status={co.status} />{co.needs_admin && co.status === 'pending' && <NeedsAdminChip />}</span></td>
-                    <td>{co.deposit_status ? <DepositChip status={co.deposit_status} /> : <span className="co-muted">—</span>}</td>
+                    <td><span style={{ display: 'inline-flex', gap: '6px', flexWrap: 'wrap' }}><StatusChip status={co.status} /><LevelChip cashout={co} /><AckChip cashout={co} />{co.needs_admin && co.status === 'pending' && <NeedsAdminChip />}</span></td>
+                    <td>{co.deposit_status && co.deposit_status !== 'not_applicable' ? <DepositChip status={co.deposit_status} /> : <span className="co-muted">—</span>}</td>
                     <td>{co.has_signed_document ? <FileCheck2 size={16} color="var(--success)" aria-label={t('fin.signed')} /> : null}</td>
                   </tr>
                 ))}
@@ -160,9 +173,10 @@ export default function CashoutsListPage() {
                 <div className="co-period" style={{ marginTop: '6px' }}>{fmtDate(co.period_start)} – {fmtDate(co.period_end)}</div>
                 <div className="chips">
                   <StatusChip status={co.status} />
+                  <LevelChip cashout={co} /><AckChip cashout={co} />
                   {co.needs_admin && co.status === 'pending' && <NeedsAdminChip />}
                   <ResultCell co={co} />
-                  {co.deposit_status && <DepositChip status={co.deposit_status} />}
+                  {co.deposit_status && co.deposit_status !== 'not_applicable' && <DepositChip status={co.deposit_status} />}
                 </div>
               </button>
             ))}

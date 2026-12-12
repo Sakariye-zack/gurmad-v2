@@ -77,6 +77,7 @@ const DebtsView = lazy(() => import('../pages/financial/DebtsView.jsx'));
 const CashoutsListPage = lazy(() => import('../pages/financial/CashoutsListPage.jsx'));
 const ReportsPage = lazy(() => import('../pages/reports/ReportsPage.jsx'));
 const CashoutDetailPage = lazy(() => import('../pages/financial/CashoutDetailPage.jsx'));
+const MyCollectorsPage = lazy(() => import('../pages/financial/MyCollectorsPage.jsx'));
 const ExchangeRatesPage = lazy(() => import('../pages/financial/ExchangeRatesPage.jsx'));
 const ComplaintsListPage = lazy(() => import('../pages/complaints/ComplaintsListPage.jsx'));
 const ComplaintDetailPage = lazy(() => import('../pages/complaints/ComplaintDetailPage.jsx'));
@@ -123,6 +124,7 @@ const CollectorReceiptScreen = lazy(() => import('../collector/screens/ReceiptSc
 // /notifications route) — reused as-is here too (Phase 10), plain
 // content with no desktop-shell dependency, already self-scoped to the
 // authenticated caller server-side.
+const CollectorHandoversScreen = lazy(() => import('../collector/screens/HandoversScreen.jsx'));
 const CollectorAccountScreen = lazy(() => import('../collector/screens/AccountScreen.jsx'));
 
 // Real client-side routing — Information_Architecture.md §2: replaces the
@@ -163,6 +165,7 @@ export const router = createBrowserRouter([
       { path: 'financial/debts', element: <DebtsView /> },
       { path: 'financial/cashouts', element: <CashoutsListPage /> },
       { path: 'financial/cashouts/:id', element: <CashoutDetailPage /> },
+      { path: 'financial/my-collectors', element: <MyCollectorsPage /> },
       { path: 'financial/exchange-rate', element: <ExchangeRatesPage /> },
       { path: 'reports', element: <ReportsPage /> },
       { path: 'billing', element: <BillingView /> },
@@ -267,6 +270,7 @@ export const router = createBrowserRouter([
           { path: 'sync', element: <CollectorSyncCenterScreen /> },
           { path: 'receipt/local/:uuid', element: <CollectorReceiptScreen /> },
           { path: 'receipt/:paymentId', element: <CollectorReceiptScreen /> },
+          { path: 'handovers', element: <CollectorHandoversScreen /> },
           { path: 'account', element: <CollectorAccountScreen /> },
           { path: 'notifications', element: <NotificationsListPage /> },
         ],

@@ -4,6 +4,7 @@ import { useCompanyName } from '../../hooks/useSettings.js';
 import { LOGO_URL } from './InvoiceDocument.jsx';
 import { fmtDate, fmtDateTime } from './financeUtils.js';
 import { CURRENCIES, METHODS, fmtMoney, fmtDiff, fmtPair, varianceOf } from './cashoutUtils.js';
+import { isLevel1 } from './HandoverBits.jsx';
 
 // The cashout as a paper document — on-screen preview and (portalled) the
 // only thing that prints. Same content as the server's Word document
@@ -19,6 +20,7 @@ export default function CashoutDocument({ cashout }) {
   const v = varianceOf(cashout);
   const cd = cashout.count_detail;
   const live = (cashout.deposits || []).filter((d) => !d.voided_at);
+  const l1 = isLevel1(cashout);
   const cls = (d) => (d > 0 ? 'pos' : d < 0 ? 'neg' : '');
 
   return (
@@ -39,7 +41,9 @@ export default function CashoutDocument({ cashout }) {
       <div className="rule" /><div className="rule2" />
 
       <div className="facts">
-        <div><div className="lbl">{t('fin.cashier')}</div><div className="v">{cashout.cashier_name || `#${cashout.cashier_id}`}</div></div>
+        <div><div className="lbl">{l1 ? t('ho.card.collector') : t('fin.cashier')}</div><div className="v">{cashout.cashier_name || `#${cashout.cashier_id}`}</div></div>
+        {l1 && <div><div className="lbl">{t('ho.level')}</div><div className="v">{t('ho.level1')}</div></div>}
+        {l1 && <div><div className="lbl">{t('ho.card.receiver')}</div><div className="v">{cashout.receiver_name || `#${cashout.receiver_user_id}`}</div></div>}
         <div><div className="lbl">{t('co2.district')}</div><div className="v">{cashout.zone_name || '—'}</div></div>
         <div><div className="lbl">{t('co2.period')}</div><div className="v">{fmtDateTime(cashout.period_start)} – {fmtDateTime(cashout.period_end)}</div></div>
         <div><div className="lbl">{t('fin.transactions')}</div><div className="v">{recon.transactionCount ?? '—'} · {t('nav.customers')} {recon.customerCount ?? '—'}</div></div>
@@ -107,7 +111,7 @@ export default function CashoutDocument({ cashout }) {
         </table>
       </>)}
 
-      {cashout.status === 'approved' && (<>
+      {cashout.status === 'approved' && !l1 && (<>
         <h2>{t('co2.deposit')}</h2>
         <table>
           <tbody>
@@ -131,15 +135,16 @@ export default function CashoutDocument({ cashout }) {
       <h2>{t('fin.accountability')}</h2>
       <table>
         <tbody>
-          <tr><td>{t('fin.head_of_cashiers')}</td><td>{cashout.head_of_cashiers_name || `#${cashout.head_of_cashiers_id}`}</td></tr>
+          <tr><td>{l1 ? t('ho.countedBy') : t('fin.head_of_cashiers')}</td><td>{cashout.head_of_cashiers_name || `#${cashout.head_of_cashiers_id}`}</td></tr>
+          {l1 && <tr><td>{t('ho.card.answer')}</td><td>{cashout.ack_status === 'acknowledged' ? t('ho.ack.by', undefined, { name: cashout.acknowledged_by_name || `#${cashout.acknowledged_by}`, when: fmtDateTime(cashout.acknowledged_at) }) : cashout.ack_status === 'disputed' ? `${t('ho.ack.disputedAt', undefined, { when: fmtDateTime(cashout.disputed_at) })}${cashout.dispute_note ? ` — ${cashout.dispute_note}` : ''}` : t('ho.ack.waiting')}</td></tr>}
           <tr><td>{t('fin.prepared_by')}</td><td>{cashout.created_by_name || `#${cashout.created_by}`}</td></tr>
-          <tr><td>{t('fin.approved_by')}</td><td>{cashout.approved_by && cashout.status === 'approved' ? `${cashout.approved_by_name || `#${cashout.approved_by}`} · ${fmtDateTime(cashout.approved_at)}` : t('fin.not_yet_approved')}</td></tr>
+          <tr><td>{t('fin.approved_by')}</td><td>{cashout.status === 'approved' ? (cashout.auto_approved ? t('ho.card.autoApproved', undefined, { when: fmtDateTime(cashout.approved_at) }) : `${cashout.approved_by_name || `#${cashout.approved_by}`} · ${fmtDateTime(cashout.approved_at)}${cashout.ack_override_reason ? ` (${cashout.ack_override_reason})` : ''}`) : t('fin.not_yet_approved')}</td></tr>
         </tbody>
       </table>
 
       <div className="sig">
-        <div>{t('fin.cashier_signature')}</div>
-        <div>{t('fin.head_of_cashiers_signature')}</div>
+        <div>{l1 ? t('ho.sig.collector') : t('fin.cashier_signature')}</div>
+        <div>{l1 ? t('ho.sig.cashier') : t('fin.head_of_cashiers_signature')}</div>
         <div>{t('co2.doc.approverSignature')}</div>
       </div>
       <div className="foot"><span><b>{company}</b> · {t('fin.m.systemDoc')}</span><span>{cashout.cashout_number}</span></div>
