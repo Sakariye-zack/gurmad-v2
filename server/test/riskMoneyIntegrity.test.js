@@ -5,7 +5,7 @@
 // admin-only endpoint and the hash-deduped daily monitor.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { api, db, setupWorld, createInvoice, insertUser, tokenFor } = require('./helpers');
+const { api, db, setupWorld, createInvoice, insertUser, tokenFor, confirmDual, approveL2 } = require('./helpers');
 const { pool } = require('../db');
 const mi = require('../lib/moneyIntegrity');
 
@@ -51,7 +51,7 @@ async function fixture() {
   await pay(c2, inv3.id, 3);
   const co2 = await mkCashout(c2, 3);
   await db.query("INSERT INTO cashout_attachments (cashout_id, document_type, original_filename, storage_path, uploaded_by, kind) VALUES ($1,'signed_cashout_form','s.pdf','x/s.pdf',$2,'signed')", [co1.id, w.ids.t_head]);
-  assert.equal((await api('PUT', `/cashouts/${co1.id}/approve`, { token: w.tokens.gudoomiye, body: {} })).status, 200);
+  assert.equal((await approveL2(w.tokens.gudoomiye, co1.id, {})).status, 200);
   const safe = await api('POST', '/cashouts/deposit-accounts', { token: w.tokens.admin, body: { name: `MI safe ${rnd()}`, type: 'safe' } });
   const dep = await api('POST', `/cashouts/${co1.id}/deposits`, { token: w.tokens.head, body: { deposit_account_id: safe.data.id, currency: 'USD', amount: 6 } });
   assert.equal(dep.status, 201, JSON.stringify(dep.body));

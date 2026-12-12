@@ -1,6 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { api, db, setupWorld, createInvoice } = require('./helpers');
+const { api, db, setupWorld, createInvoice, confirmDual } = require('./helpers');
 
 // Migrated to the Cashout V2 request format (cash_count + electronic_confirm;
 // the legacy actual_amount body is removed). Every period now lies in the
@@ -87,12 +87,12 @@ test('approve: admin/gudoomiye only; signed document required; approved is final
   for (const r of ['head', 'cashier', 'accountant', 'collector']) {
     assert.equal((await api('PUT', `/cashouts/${cashoutId}/approve`, { token: w.tokens[r], body: {} })).status, 403, r + ' approve');
   }
-  const noDoc = await api('PUT', `/cashouts/${cashoutId}/approve`, { token: w.tokens.gudoomiye, body: {} });
-  assert.equal(noDoc.status, 400);
-  assert.equal(noDoc.body.error.code, 'SIGNED_DOCUMENT_REQUIRED');
-
-  // attach a signed form (row inserted directly; the upload endpoint is multipart)
-  await db.query("INSERT INTO cashout_attachments (cashout_id, document_type, original_filename, storage_path, uploaded_by) VALUES ($1,'signed_cashout_form','t.pdf','x/t.pdf',$2)", [cashoutId, w.ids.t_head]);
+  // Phase 3 (intended change): a new level-2 cashout needs the cashier's
+  // acknowledgement and a second finance confirmation instead of the signed form.
+  const noAck = await api('PUT', `/cashouts/${cashoutId}/approve`, { token: w.tokens.gudoomiye, body: {} });
+  assert.equal(noAck.status, 409);
+  assert.equal(noAck.body.error.code, 'ACK_REQUIRED');
+  await confirmDual(cashoutId);
   assert.equal((await api('PUT', `/cashouts/${cashoutId}/approve`, { token: w.tokens.gudoomiye, body: {} })).status, 200);
   assert.equal((await api('PUT', `/cashouts/${cashoutId}/approve`, { token: w.tokens.admin, body: {} })).status, 409, 'already approved');
   const reject = await api('PUT', `/cashouts/${cashoutId}/reject`, { token: w.tokens.admin, body: { reason: 'too late' } });

@@ -106,4 +106,37 @@ async function freeMagicPhone(kind = '01') {
   throw new Error('no free magic phone');
 }
 
-module.exports = { api, db, insertUser, login, tokenFor, setupWorld, createInvoice, freeMagicPhone, PASSWORD };
+// Phase 3: a dual-control level-2 cashout needs the subject cashier's
+// acknowledgement AND a second finance officer (not its creator / subject).
+// Performs both (idempotent: a step already done is skipped) and returns the
+// row afterwards. The cashout may complete automatically when it balances.
+async function confirmDual(id) {
+  const row = async () => (await db.query('SELECT * FROM cashouts WHERE id = $1', [id])).rows[0];
+  let co = await row();
+  const totals = { USD: Number(co.breakdown.totals.USD.actual), SLSH: Number(co.breakdown.totals.SLSH.actual) };
+  if (co.ack_status === 'pending') {
+    const u = (await db.query('SELECT username FROM v2_users WHERE id = $1', [co.cashier_id])).rows[0].username;
+    const r = await api('POST', `/cashouts/${id}/acknowledge-level2`, { token: await tokenFor(u), body: { totals } });
+    if (r.status !== 200) throw new Error('level-2 acknowledge failed: ' + JSON.stringify(r.body));
+    co = await row();
+  }
+  if (!co.second_confirmer_id && co.status === 'pending') {
+    const name = Number(co.created_by) === Number(await insertUser('t_head2', 'head_of_cashiers', null)) ? 't_head3' : 't_head2';
+    await insertUser(name, 'head_of_cashiers', null);
+    const r = await api('POST', `/cashouts/${id}/second-confirm`, { token: await tokenFor(name), body: { totals } });
+    if (r.status !== 200) throw new Error('second confirm failed: ' + JSON.stringify(r.body));
+    co = await row();
+  }
+  return co;
+}
+
+// Approves a level-2 cashout the way a user now must: both confirmations
+// first, then the approver. When both confirmations complete it
+// automatically ({ status: 200 } is returned, nothing left to approve).
+async function approveL2(token, id, body = {}) {
+  const co = await confirmDual(id);
+  if (co.status === 'approved') return { status: 200, body: { data: co }, data: co };
+  return api('PUT', `/cashouts/${id}/approve`, { token, body });
+}
+
+module.exports = { approveL2, confirmDual, api, db, insertUser, login, tokenFor, setupWorld, createInvoice, freeMagicPhone, PASSWORD };

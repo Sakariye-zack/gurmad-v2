@@ -5,7 +5,7 @@
 // blocked; cashouts without manual electronic payments are unaffected.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { api, db, setupWorld, createInvoice, insertUser, tokenFor } = require('./helpers');
+const { api, db, setupWorld, createInvoice, insertUser, tokenFor, confirmDual, approveL2 } = require('./helpers');
 
 const iso = (ms) => new Date(ms).toISOString();
 const rnd = () => `${Date.now()}${Math.floor(Math.random() * 1e6)}`;
@@ -43,7 +43,7 @@ async function cashout(w, c, start) {
   await db.query("INSERT INTO cashout_attachments (cashout_id, document_type, original_filename, storage_path, uploaded_by, kind) VALUES ($1,'signed_cashout_form','s.pdf','x/s.pdf',$2,'signed')", [co.data.id, w.ids.t_head]);
   return co.data;
 }
-const approve = (token, id, body = {}) => api('PUT', `/cashouts/${id}/approve`, { token, body });
+const approve = (token, id, body = {}) => approveL2(token, id, body);
 
 test('manual ZAAD/eDahab: approve refused with 409 STATEMENT_REQUIRED until a statement is attached', async () => {
   const w = await setupWorld();
