@@ -512,7 +512,11 @@ async function getCashoutSummary({ zoneId = null, cashierId = null, periodStart,
   // cashout is not money anyone holds. actual_amount (Cashout V2) includes
   // debt-marked payments as "accounted for, no money"; that part is exposed
   // separately (debt_marked) so totals are never read as cash received.
-  const clauses = [`co.created_at >= $1`, `co.created_at < $2`, `co.status IN ('pending', 'approved')`];
+  // Level 2 only (collector money chain, phase 2): a level-1 collector
+  // handover is the SAME money that later reaches a level-2 cashout, so
+  // counting it here would double the figures. Reports / Dashboard keep
+  // exactly their level-2 meaning.
+  const clauses = [`co.created_at >= $1`, `co.created_at < $2`, `co.status IN ('pending', 'approved')`, 'co.level = 2'];
   const params = [periodStart, periodEnd];
   if (zoneId) { params.push(zoneId); clauses.push(`co.zone_id = $${params.length}`); }
   if (cashierId) { params.push(cashierId); clauses.push(`co.cashier_id = $${params.length}`); }

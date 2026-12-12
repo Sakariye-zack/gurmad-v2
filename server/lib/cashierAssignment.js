@@ -34,13 +34,20 @@ const PAY_IN_INV_CUR = (rateParam) => `CASE WHEN i.currency = 'SLSH' THEN COALES
 const r2 = (n) => Number(Number(n || 0).toFixed(2));
 const blank = () => ({ opening_due: 0, new_invoices: 0, total_sent: 0, collected: 0, other_channels: 0, remaining_due: 0 });
 
-async function computeAssignment(cashierId, periodStart, periodEnd, client = pool) {
+// subject 'collector' (phase 2, level-1 handover): the Sub Zones are those
+// whose routes.collector_user_id is the subject instead of cashier_user_id.
+// Whitelisted column, never caller text.
+const SUBJECT_COLUMN = { cashier: 'cashier_user_id', collector: 'collector_user_id' };
+
+async function computeAssignment(cashierId, periodStart, periodEnd, client = pool, { subject = 'cashier' } = {}) {
+  const column = SUBJECT_COLUMN[subject];
+  if (!column) throw new Error(`unknown assignment subject ${subject}`);
   const subzones = (await client.query(
     `SELECT r.id, COALESCE(r.name, r.code) AS name, r.code, r.group_id, ${PATH_SQL} AS path,
             (SELECT COUNT(*)::int FROM customers c WHERE c.route_id = r.id AND c.status = 'active') AS customer_count
      FROM routes r JOIN groups g ON g.id = r.group_id LEFT JOIN zones z ON z.id = g.zone_id
      LEFT JOIN group_zones gz ON gz.id = r.group_zone_id
-     WHERE r.cashier_user_id = $1 ORDER BY path, r.id`, [cashierId])).rows;
+     WHERE r.${column} = $1 ORDER BY path, r.id`, [cashierId])).rows;
   const rate = await getCurrentExchangeRate(client);
   const curRate = rate ? Number(rate.rate) : null;
   const totals = { USD: blank(), SLSH: blank() };
@@ -119,7 +126,7 @@ async function computeAssignment(cashierId, periodStart, periodEnd, client = poo
     t.total_sent = r2(t.opening_due + t.new_invoices);
   }
   return {
-    cashier_id: cashierId, period_start: periodStart, period_end: periodEnd, computed_at: new Date(),
+    cashier_id: cashierId, subject, period_start: periodStart, period_end: periodEnd, computed_at: new Date(),
     no_subzone: subzones.length === 0,
     subzones: subzones.map((s) => ({ id: s.id, name: s.name, code: s.code, group_id: s.group_id, path: s.path, customer_count: s.customer_count })),
     customer_count: subzones.reduce((a, s) => a + s.customer_count, 0),

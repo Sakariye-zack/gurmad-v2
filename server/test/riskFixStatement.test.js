@@ -49,7 +49,8 @@ test('P2-9 the cashier / preparing head cannot upload the statement; another app
   assert.equal(head.status, 403);
   assert.equal(head.body.error.code, 'STATEMENT_UPLOADER_CONFLICT');
   const own = await upload(path, cashier.tok, { document_type: 'merchant_statement' });
-  assert.ok([403].includes(own.status), `cashier refused (${own.status})`);
+  // Phase 2: a cashier only sees level-1 handovers he received, so another cashier's level-2 cashout is simply 404 for him (403 before).
+  assert.ok([403, 404].includes(own.status), `cashier refused (${own.status})`);
   // the head may still upload other documents
   assert.equal((await upload(path, w.tokens.head, { document_type: 'other' })).status, 201);
   const ok = await upload(path, w.tokens.gudoomiye, { document_type: 'merchant_statement' });

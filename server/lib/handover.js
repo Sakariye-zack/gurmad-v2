@@ -1,0 +1,209 @@
+// Collector money chain, phase 2 — the collector's side of a level-1
+// handover (cashout level 1): list, acknowledge, dispute. Called from
+// routes/collectorMoney.js (collector role only). Zero trust: the caller is
+// always the authenticated collector, and only the SUBJECT of a handover
+// (cashouts.cashier_id) can see or act on it — any other id is 404.
+//
+// Acknowledge (maker-checker = the cashier counted, the collector confirms;
+// they must be distinct users): the collector confirms the counted totals
+// he was shown (they must still match — AMOUNTS_CHANGED otherwise). The
+// system then AUTO-APPROVES the handover when it is balanced (within the
+// tolerance, not escalated to an admin) and its statement gate is satisfied
+// (manual eDahab / ZAAD backed by a merchant statement); otherwise it stays
+// pending for the normal approvers (gudoomiye / admin), whose rules are
+// unchanged. Dispute: stays pending, ack_status 'disputed', gudoomiye of the
+// district + admins + the receiving cashier are notified; only gudoomiye /
+// admin resolve it (approve with a reason / reject / void).
+// Races: every state change takes the subject's advisory lock and then the
+// row lock (the same order as create / approve / void), so a double
+// acknowledgement, acknowledge-vs-void and acknowledge-vs-approve serialise
+// and the loser sees the new state (409).
+const { pool, logAudit } = require('../db');
+const { createStaffNotification, logNotificationFailure } = require('./staffNotifications');
+const { CURRENCY_EPS, hasOverlappingCashout, needsStatement } = require('./cashoutCalculations');
+const logger = require('./logger');
+
+const NOTE_MIN = 5;
+const NOTE_MAX = 500;
+const HISTORY_LIMIT = 20;
+
+const fail = (status, code, message) => ({ ok: false, status, error: { code, message } });
+
+async function lockHandover(client, id, userId) {
+  const peek = (await client.query('SELECT cashier_id, level FROM cashouts WHERE id = $1', [id])).rows[0];
+  // Never reveal another person's handover: missing, level 2 and "not his"
+  // all look the same.
+  if (!peek || Number(peek.level) !== 1 || Number(peek.cashier_id) !== Number(userId)) return null;
+  await client.query('SELECT pg_advisory_xact_lock($1)', [peek.cashier_id]);
+  return (await client.query('SELECT * FROM cashouts WHERE id = $1 FOR UPDATE', [id])).rows[0] || null;
+}
+
+// Only what the collector needs to read the counted amounts.
+function shapeForCollector(row) {
+  const b = row.breakdown || {};
+  const lines = {};
+  for (const cur of ['USD', 'SLSH']) {
+    lines[cur] = {};
+    for (const m of ['cash', 'zaad', 'edahab']) {
+      const l = b.currencies && b.currencies[cur] && b.currencies[cur][m];
+      lines[cur][m] = l ? { expected: Number(l.expected || 0), counted: Number(l.actual || 0), diff: Number(l.diff || 0) } : { expected: 0, counted: 0, diff: 0 };
+    }
+  }
+  const totals = {};
+  for (const cur of ['USD', 'SLSH']) {
+    const t = b.totals && b.totals[cur];
+    totals[cur] = { expected: Number((t && t.expected) || 0), counted: Number((t && t.actual) || 0), diff: Number((t && t.diff) || 0) };
+  }
+  const unapplied = b.unapplied && Array.isArray(b.unapplied.items) ? b.unapplied.items.map((i) => ({ id: i.id, amount: i.amount, currency: i.currency, customer_name: i.customer_name })) : [];
+  return {
+    id: row.id, cashout_number: row.cashout_number, status: row.status, ack_status: row.ack_status,
+    created_at: row.created_at, period_start: row.period_start, period_end: row.period_end,
+    receiver_name: row.receiver_name || null, lines, totals, unapplied,
+    shortage_usd: Number(row.shortage || 0), surplus_usd: Number(row.surplus || 0), variance_status: row.variance_status,
+    acknowledged_at: row.acknowledged_at, disputed_at: row.disputed_at, dispute_note: row.dispute_note,
+    approved_at: row.approved_at, auto_approved: row.auto_approved, rejection_reason: row.status === 'rejected' ? row.rejection_reason : null,
+  };
+}
+
+async function listForCollector(userId, client = pool) {
+  const rows = (await client.query(
+    `SELECT co.*, COALESCE(ru.full_name, ru.username) AS receiver_name
+     FROM cashouts co LEFT JOIN v2_users ru ON ru.id = co.receiver_user_id
+     WHERE co.level = 1 AND co.cashier_id = $1
+     ORDER BY (co.status = 'pending') DESC, co.created_at DESC, co.id DESC
+     LIMIT ${HISTORY_LIMIT + 50}`, [userId])).rows;
+  const pending = rows.filter((r) => r.status === 'pending').map(shapeForCollector);
+  const history = rows.filter((r) => r.status !== 'pending').slice(0, HISTORY_LIMIT).map(shapeForCollector);
+  return { pending, history };
+}
+
+// The totals the collector confirms must equal the stored counted totals.
+function totalsMatch(body, row) {
+  const t = body && body.totals;
+  if (!t || typeof t !== 'object' || Array.isArray(t)) return { error: 'totals (the counted USD and SLSH totals you confirm) are required.' };
+  for (const cur of ['USD', 'SLSH']) {
+    const v = t[cur];
+    if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) return { error: `totals.${cur} must be a non-negative number.` };
+    const stored = Number((row.breakdown && row.breakdown.totals && row.breakdown.totals[cur] && row.breakdown.totals[cur].actual) || 0);
+    if (Math.abs(stored - v) > CURRENCY_EPS[cur]) return { mismatch: true };
+  }
+  return { ok: true };
+}
+
+async function districtApprovers(zoneId, client = pool) {
+  const r = await client.query(
+    `SELECT u.id FROM v2_users u
+     WHERE u.is_active = TRUE AND (u.role = 'admin' OR (u.role = 'gudoomiye' AND u.zone = (SELECT name FROM zones WHERE id = $1)))
+     ORDER BY u.id`, [zoneId]);
+  return r.rows.map((x) => x.id);
+}
+
+async function notifyAll(ids, payload) {
+  for (const recipientId of [...new Set(ids.filter(Boolean))]) {
+    try { await createStaffNotification({ recipientId, ...payload }); } catch (e) { logNotificationFailure(payload.eventType, e); }
+  }
+}
+
+async function acknowledge(user, id, body) {
+  const client = await pool.connect();
+  let row;
+  let updated;
+  let autoReason = null;
+  try {
+    await client.query('BEGIN');
+    row = await lockHandover(client, id, user.id);
+    if (!row) { await client.query('ROLLBACK'); return fail(404, 'NOT_FOUND', 'Handover not found.'); }
+    if (row.status !== 'pending') { await client.query('ROLLBACK'); return fail(409, 'NOT_PENDING', `This handover is already ${row.status}.`); }
+    if (row.ack_status === 'acknowledged') { await client.query('ROLLBACK'); return fail(409, 'ALREADY_ACKNOWLEDGED', 'You already confirmed this handover.'); }
+    if (row.ack_status === 'disputed') { await client.query('ROLLBACK'); return fail(409, 'DISPUTED', 'You disputed this handover — the district manager will resolve it.'); }
+    // Maker-checker: the person who counted / received it never confirms it.
+    if ([row.receiver_user_id, row.head_of_cashiers_id, row.created_by].map(Number).includes(Number(user.id))) {
+      await client.query('ROLLBACK');
+      return fail(403, 'MAKER_CHECKER', 'The person who counted a handover cannot also confirm it.');
+    }
+    const m = totalsMatch(body, row);
+    if (m.error) { await client.query('ROLLBACK'); return fail(400, 'VALIDATION', m.error); }
+    if (m.mismatch) { await client.query('ROLLBACK'); return fail(409, 'AMOUNTS_CHANGED', 'The amounts you confirmed are not the counted amounts — refresh and check again.'); }
+    const detail = { totals: body.totals, confirmed_at: new Date().toISOString() };
+    updated = (await client.query(
+      `UPDATE cashouts SET ack_status = 'acknowledged', acknowledged_by = $2, acknowledged_at = NOW(), ack_detail = $3, updated_at = NOW()
+       WHERE id = $1 RETURNING *`, [id, user.id, JSON.stringify(detail)])).rows[0];
+    // Auto-approval gate.
+    if (row.needs_admin) autoReason = 'needs_admin';
+    else if (row.variance_status !== 'balanced') autoReason = `variance_${row.variance_status || 'unknown'}`;
+    else if (needsStatement(row)) {
+      const st = await client.query(`SELECT 1 FROM cashout_attachments WHERE cashout_id = $1 AND kind = 'statement' AND voided_at IS NULL LIMIT 1`, [id]);
+      if (!st.rows.length) autoReason = 'statement_missing';
+    }
+    if (!autoReason && await hasOverlappingCashout(row.cashier_id, row.period_start, row.period_end, client, id)) autoReason = 'period_overlap';
+    if (!autoReason) {
+      updated = (await client.query(
+        `UPDATE cashouts SET status = 'approved', approved_at = NOW(), approved_by = NULL, auto_approved = TRUE, rejection_reason = NULL, updated_at = NOW()
+         WHERE id = $1 RETURNING *`, [id])).rows[0];
+    }
+    await client.query('COMMIT');
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+  const auditFail = (e) => logger.error('handover_audit_failed', { id, message: e && e.message });
+  await logAudit({ actorId: user.id, actorUsername: user.username, action: 'cashout.acknowledged', entityType: 'cashout', entityId: id,
+    before: { ack_status: row.ack_status, status: row.status }, after: { ack_status: 'acknowledged', totals: body.totals, cashout_number: row.cashout_number } }).catch(auditFail);
+  const auto = updated.status === 'approved';
+  if (auto) {
+    await logAudit({ actorId: null, actorUsername: 'system', action: 'cashout.auto_approved_on_acknowledgement', entityType: 'cashout', entityId: id,
+      before: { status: 'pending' }, after: { status: 'approved', counted_by: row.head_of_cashiers_id, receiver_user_id: row.receiver_user_id, acknowledged_by: user.id, cashout_number: row.cashout_number } }).catch(auditFail);
+  }
+  await notifyAll([row.receiver_user_id], {
+    eventType: auto ? 'cashout.handover_approved' : 'cashout.handover_acknowledged', entityType: 'cashout', entityId: id,
+    title: auto ? `Handover ${row.cashout_number} confirmed and approved` : `Handover ${row.cashout_number} confirmed by ${user.username}`,
+    body: auto ? `${user.username} confirmed the counted amounts; the handover was approved automatically.` : `${user.username} confirmed the counted amounts. It now waits for approval (${autoReason}).`,
+  });
+  if (!auto) {
+    await notifyAll((await districtApprovers(row.zone_id)).filter((x) => x !== row.receiver_user_id), {
+      eventType: 'cashout.handover_needs_approval', entityType: 'cashout', entityId: id,
+      title: `Handover ${row.cashout_number} needs approval`,
+      body: `The collector confirmed handover ${row.cashout_number}, but it cannot be approved automatically (${autoReason}).`,
+    });
+  }
+  return { ok: true, data: { ...shapeForCollector(updated), auto_approved: auto, pending_reason: auto ? null : autoReason } };
+}
+
+async function dispute(user, id, body) {
+  const note = typeof body?.note === 'string' ? body.note.trim() : '';
+  if (note.length < NOTE_MIN || note.length > NOTE_MAX) return fail(400, 'VALIDATION', `A note of ${NOTE_MIN}-${NOTE_MAX} characters is required (what is wrong with the counted amounts).`);
+  const client = await pool.connect();
+  let row;
+  let updated;
+  try {
+    await client.query('BEGIN');
+    row = await lockHandover(client, id, user.id);
+    if (!row) { await client.query('ROLLBACK'); return fail(404, 'NOT_FOUND', 'Handover not found.'); }
+    if (row.status !== 'pending') { await client.query('ROLLBACK'); return fail(409, 'NOT_PENDING', `This handover is already ${row.status}.`); }
+    if (row.ack_status !== 'pending') {
+      await client.query('ROLLBACK');
+      return fail(409, row.ack_status === 'disputed' ? 'DISPUTED' : 'ALREADY_ACKNOWLEDGED', row.ack_status === 'disputed' ? 'You already disputed this handover.' : 'You already confirmed this handover.');
+    }
+    updated = (await client.query(
+      `UPDATE cashouts SET ack_status = 'disputed', dispute_note = $2, disputed_at = NOW(), updated_at = NOW() WHERE id = $1 RETURNING *`, [id, note])).rows[0];
+    await client.query('COMMIT');
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+  await logAudit({ actorId: user.id, actorUsername: user.username, action: 'cashout.disputed', entityType: 'cashout', entityId: id,
+    before: { ack_status: 'pending' }, after: { ack_status: 'disputed', reason: note, cashout_number: row.cashout_number } })
+    .catch((e) => logger.error('handover_audit_failed', { id, message: e && e.message }));
+  await notifyAll([row.receiver_user_id, ...(await districtApprovers(row.zone_id))], {
+    eventType: 'cashout.handover_disputed', entityType: 'cashout', entityId: id,
+    title: `Handover ${row.cashout_number} disputed by ${user.username}`,
+    body: `The collector disputed the counted amounts: "${note.slice(0, 200)}". The district manager or an admin must resolve it (approve with a reason, reject or void).`,
+  });
+  return { ok: true, data: shapeForCollector(updated) };
+}
+
+module.exports = { listForCollector, acknowledge, dispute, shapeForCollector, NOTE_MIN, NOTE_MAX };

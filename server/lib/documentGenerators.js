@@ -329,7 +329,7 @@ async function buildCashoutDocx(cashout, recon, shortage = null, extras = {}) {
     sectionTitle('Accountability'),
     // Names come from the route's joins; fall back to the id only if a
     // user account was since deleted, never silently blank.
-    kvTable([
+    kvTable(Number(cashout.level) === 1 ? level1Accountability(cashout) : [
       ['Cashier', cashout.cashier_name || `#${cashout.cashier_id}`],
       ['Head of Cashiers', cashout.head_of_cashiers_name || `#${cashout.head_of_cashiers_id}`],
       ['Prepared by', cashout.created_by_name || `#${cashout.created_by}`],
@@ -346,6 +346,32 @@ async function buildCashoutDocx(cashout, recon, shortage = null, extras = {}) {
   ];
   const doc = new Document({ styles: DOC_STYLES, sections: [{ properties: PAGE, children }] });
   return Packer.toBuffer(doc);
+}
+
+// Level-1 collector handover (collector money chain, phase 2): who handed
+// over, who received / counted it, the collector's acknowledgement and how
+// it was approved.
+function fmtWhen(d) {
+  return d ? new Date(d).toISOString().replace('T', ' ').slice(0, 16) + ' UTC' : '';
+}
+function level1Accountability(c) {
+  const ack = {
+    pending: 'Waiting for the collector', acknowledged: `Confirmed by ${c.acknowledged_by_name || `#${c.acknowledged_by}`} · ${fmtWhen(c.acknowledged_at)}`,
+    disputed: `Disputed · ${fmtWhen(c.disputed_at)}${c.dispute_note ? ` — "${c.dispute_note}"` : ''}`,
+  }[c.ack_status] || c.ack_status;
+  let approved = 'Not yet approved';
+  if (c.status === 'approved') {
+    approved = c.auto_approved ? `Automatically on the collector's confirmation · ${fmtWhen(c.approved_at)}`
+      : `${c.approved_by_name || `#${c.approved_by}`} · ${fmtWhen(c.approved_at)}${c.ack_override_reason ? ` (override: ${c.ack_override_reason})` : ''}`;
+  }
+  return [
+    ['Level', 'Level 1 — collector handover'],
+    ['Collector (handed over)', c.cashier_name || `#${c.cashier_id}`],
+    ['Received by (cashier)', c.receiver_name || `#${c.receiver_user_id}`],
+    ['Counted by', c.head_of_cashiers_name || `#${c.head_of_cashiers_id}`],
+    ['Collector acknowledgement', ack],
+    ['Approved', approved],
+  ];
 }
 
 function signatureCell(label) {

@@ -28,7 +28,7 @@ const moneyReceived = require('./moneyReceived');
 const { PaymentError, amountPrecisionError } = require('./paymentRules');
 const { getInvoiceBalance, getInvoiceBalancesBulk, getCurrentExchangeRate, EPSILON } = require('./financialCalculations');
 const { getTimezone, localParts } = require('./autoBilling');
-const { COVERED_SQL, FIELD_UNVERIFIED_SQL } = require('./cashoutCalculations');
+const { COVERED_SQL, FIELD_UNVERIFIED_SQL, UNAPPLIED_COVERED_SQL } = require('./cashoutCalculations');
 const zaadAttempts = require('./zaadAttempts');
 const { nationalDigits, formatPhoneLocal } = require('./phone');
 const { createStaffNotification, logNotificationFailure } = require('./staffNotifications');
@@ -681,9 +681,10 @@ function summarise(t) {
 
 // Money received that this user recorded and that no live cashout covers —
 // the same COVERED_SQL rule as the cashout "Not yet cashed out" panel and
-// "Collectors holding cash" (phase 2 adds collector cashouts; until then
-// everything a collector takes stays here). Cash vs electronic (ZAAD /
-// eDahab: in the merchant account, still confirmed at cashout).
+// "Collectors holding cash". Phase 2: once a level-1 handover (pending or
+// approved) covers a payment it leaves this figure; a rejected / voided one
+// gives it back. Cash vs electronic (ZAAD / eDahab: in the merchant
+// account, confirmed against the statement at the handover).
 async function toHandOver(userId) {
   const grouped = (await pool.query(
     `${moneyReceived.GROUPED_SELECT('p')} FROM payments p
@@ -704,9 +705,12 @@ async function toHandOver(userId) {
     `SELECT COUNT(*)::int AS n,
             COALESCE(SUM(amount) FILTER (WHERE currency = 'USD'), 0) AS usd,
             COALESCE(SUM(amount) FILTER (WHERE currency = 'SLSH'), 0) AS slsh
-     FROM field_collections_unapplied WHERE collector_user_id = $1 AND status = 'open'`,
+     FROM field_collections_unapplied f WHERE f.collector_user_id = $1 AND f.status = 'open' AND NOT ${UNAPPLIED_COVERED_SQL('f')}`,
     [userId]
   )).rows[0];
+  const ho = (await pool.query(
+    `SELECT COUNT(*) FILTER (WHERE ack_status = 'pending')::int AS awaiting, COUNT(*)::int AS pending
+     FROM cashouts WHERE level = 1 AND cashier_id = $1 AND status = 'pending'`, [userId])).rows[0];
   return {
     // Manually recorded eDahab / ZAAD (transaction code typed in): counted in
     // `electronic`, and listed here until a cashout confirms it against the
@@ -723,6 +727,8 @@ async function toHandOver(userId) {
       SLSH: round2(s.by_method.SLSH.zaad + s.by_method.SLSH.edahab),
     },
     by_method: s.by_method,
+    // Level-1 handovers still pending (awaiting = waiting for HIS answer).
+    handovers: { pending: ho.pending, awaiting_ack: ho.awaiting },
   };
 }
 

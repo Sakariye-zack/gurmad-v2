@@ -1939,7 +1939,9 @@ async function runMigrations() {
     { module: 'billing', roles: ['admin', 'cashier', 'gudoomiye', 'zone_accountant'] },
     { module: 'invoices', roles: ['admin', 'cashier', 'gudoomiye', 'zone_accountant'] },
     { module: 'debts', roles: ['admin', 'cashier', 'gudoomiye', 'zone_accountant', 'head_of_cashiers'] },
-    { module: 'cashouts', roles: ['admin', 'gudoomiye', 'zone_accountant', 'head_of_cashiers'] },
+    // cashier (collector money chain, phase 2): his own level-1 collector
+    // handovers only — routes/cashouts.js scopes every read to receiver = him.
+    { module: 'cashouts', roles: ['admin', 'gudoomiye', 'zone_accountant', 'head_of_cashiers', 'cashier'] },
     { module: 'exchange_rate', roles: ['admin', 'cashier'] },
     { module: 'employees', roles: ['admin', 'gudoomiye', 'zone_accountant'] },
     { module: 'attendance', roles: ['admin', 'gudoomiye', 'zone_accountant'] },
@@ -2194,6 +2196,48 @@ async function runMigrations() {
   await runPortalActivationMigrations();
   await runMoneyIntegrityMigrations();
   await runCollectorMoneyMigrations();
+  await runCashoutLevel1Migrations();
+}
+
+// ============================================================
+// Collector money chain, phase 2 — cashout level 1 (collector -> cashier
+// handover with the collector's acknowledgement). Additive and idempotent:
+// every existing cashout stays level 2 with ack_status 'not_required', so
+// nothing about a Head-of-Cashiers cashout changes.
+//   level                 1 = collector handover, 2 = cashier cashout
+//   receiver_user_id      level 1: the cashier who counted / received it
+//   ack_status            not_required (level 2) | pending | acknowledged | disputed
+//   acknowledged_by/_at   the collector's confirmation (subject only)
+//   ack_detail            what the collector confirmed (per-currency totals)
+//   dispute_note/_at      the collector's dispute
+//   ack_override_*        a gudoomiye / admin approved it WITHOUT acknowledgement
+//   auto_approved         approved by the system on acknowledgement
+//   covered_unapplied_ids open unapplied field collections received in cash
+//   settled_in_cashout_id phase 3: the level-2 cashout that consumed it
+// ============================================================
+async function runCashoutLevel1Migrations() {
+  await pool.query(`ALTER TABLE cashouts ADD COLUMN IF NOT EXISTS level SMALLINT NOT NULL DEFAULT 2;`);
+  await addCheckIfMissing('cashouts', 'cashouts_level_check', 'level IN (1, 2)');
+  await pool.query(`ALTER TABLE cashouts ADD COLUMN IF NOT EXISTS receiver_user_id INTEGER;`);
+  await pool.query(`ALTER TABLE cashouts ADD COLUMN IF NOT EXISTS ack_status VARCHAR(20) NOT NULL DEFAULT 'not_required';`);
+  await addCheckIfMissing('cashouts', 'cashouts_ack_status_check', `ack_status IN ('not_required', 'pending', 'acknowledged', 'disputed')`);
+  await pool.query(`ALTER TABLE cashouts ADD COLUMN IF NOT EXISTS acknowledged_by INTEGER;`);
+  await pool.query(`ALTER TABLE cashouts ADD COLUMN IF NOT EXISTS acknowledged_at TIMESTAMPTZ;`);
+  await pool.query(`ALTER TABLE cashouts ADD COLUMN IF NOT EXISTS ack_detail JSONB;`);
+  await pool.query(`ALTER TABLE cashouts ADD COLUMN IF NOT EXISTS dispute_note TEXT;`);
+  await pool.query(`ALTER TABLE cashouts ADD COLUMN IF NOT EXISTS disputed_at TIMESTAMPTZ;`);
+  await pool.query(`ALTER TABLE cashouts ADD COLUMN IF NOT EXISTS ack_override_reason TEXT;`);
+  await pool.query(`ALTER TABLE cashouts ADD COLUMN IF NOT EXISTS ack_override_by INTEGER;`);
+  await pool.query(`ALTER TABLE cashouts ADD COLUMN IF NOT EXISTS auto_approved BOOLEAN NOT NULL DEFAULT FALSE;`);
+  await pool.query(`ALTER TABLE cashouts ADD COLUMN IF NOT EXISTS covered_unapplied_ids INTEGER[];`);
+  await pool.query(`ALTER TABLE cashouts ADD COLUMN IF NOT EXISTS settled_in_cashout_id INTEGER REFERENCES cashouts(id) ON DELETE RESTRICT;`);
+  // Shape rules: a level-1 row always names its receiver and needs an
+  // acknowledgement state; a level-2 row never does.
+  await addCheckIfMissing('cashouts', 'cashouts_level1_receiver_check', 'level <> 1 OR receiver_user_id IS NOT NULL');
+  await addCheckIfMissing('cashouts', 'cashouts_level_ack_check', `(level = 1 AND ack_status <> 'not_required') OR (level = 2 AND ack_status = 'not_required')`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS idx_cashouts_level1_receiver ON cashouts(receiver_user_id, created_at DESC) WHERE level = 1;`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS idx_cashouts_level1_pending_ack ON cashouts(created_at) WHERE level = 1 AND status = 'pending' AND ack_status = 'pending';`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS idx_cashouts_covered_unapplied ON cashouts USING GIN (covered_unapplied_ids);`);
 }
 
 // ============================================================

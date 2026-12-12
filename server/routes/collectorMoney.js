@@ -6,6 +6,7 @@ const paymentsRouter = require('./payments');
 const { amountPrecisionError } = require('../lib/paymentRules');
 const debtPayments = require('../lib/debtPayments');
 const cm = require('../lib/collectorMoney');
+const handover = require('../lib/handover');
 const logger = require('../lib/logger');
 
 // Collector money chain, phase 1 — the ONLY financial endpoints a collector
@@ -182,5 +183,38 @@ router.get('/payments/:id/receipt', requireRole(...COLLECTOR_ROLES), async (req,
     return bad(res, 'Failed to load the receipt.', 'INTERNAL', 500);
   }
 });
+
+// ---------- Phase 2: level-1 handovers (lib/handover.js) ----------
+// The collector reads and answers ONLY his own handovers (subject = him);
+// another collector's id, a level-2 cashout or an unknown id is 404.
+// Collector role only (an admin is never the subject of a handover).
+// Online only — the collector app never queues these.
+const HANDOVER_ROLES = ['collector'];
+const handoverId = (raw) => (/^\d{1,10}$/.test(String(raw)) && Number(raw) > 0 && Number(raw) <= 2147483647 ? Number(raw) : null);
+
+router.get('/handovers', requireRole(...HANDOVER_ROLES), async (req, res) => {
+  try {
+    res.set('Cache-Control', 'no-store');
+    res.json({ data: await handover.listForCollector(req.user.id) });
+  } catch (err) {
+    logger.error('collector_handovers_failed', { message: err && err.message });
+    return bad(res, 'Failed to load your handovers.', 'INTERNAL', 500);
+  }
+});
+
+for (const [path, fn] of [['acknowledge', handover.acknowledge], ['dispute', handover.dispute]]) {
+  router.post(`/handovers/:id/${path}`, requireRole(...HANDOVER_ROLES), async (req, res) => {
+    const id = handoverId(req.params.id);
+    if (id === null) return bad(res, 'Handover not found.', 'NOT_FOUND', 404);
+    try {
+      const out = await fn(req.user, id, req.body || {});
+      if (!out.ok) return bad(res, out.error.message, out.error.code, out.status);
+      return res.json({ data: out.data });
+    } catch (err) {
+      logger.error(`collector_handover_${path}_failed`, { message: err && err.message });
+      return bad(res, 'Failed to save your answer. Nothing was changed; try again.', 'INTERNAL', 500);
+    }
+  });
+}
 
 module.exports = router;
