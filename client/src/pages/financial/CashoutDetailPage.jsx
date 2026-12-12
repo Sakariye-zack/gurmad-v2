@@ -191,6 +191,12 @@ export default function CashoutDetailPage() {
             <div className="btns"><Button variant="secondary" icon={Upload} onClick={() => open('upload')}>{level1 ? t('ho.uploadEvidence') : t('fin.upload_signed_copy')}</Button></div>
           </div>
         )}
+        {isReceiver && cashout.status === 'pending' && cashout.ack_status === 'pending' && (
+          <div className="co-actgroup">
+            <span>{t('ho.cashier.mistake')}</span>
+            <div className="btns"><Button variant="danger" icon={Ban} onClick={() => open('void')}>{t('ho.cashier.voidMine')}</Button></div>
+          </div>
+        )}
         {isAdmin && cashout.status !== 'approved' && cashout.status !== 'voided' && (<>
           <span className="co-actdiv" />
           <div className="co-actgroup">
@@ -220,8 +226,8 @@ export default function CashoutDetailPage() {
           <ShortageCard cashout={cashout} />
           <StatementsCard cashout={cashout}
             canUpload={level1
-              // Level 1: the money's owner is the collector; the receiving cashier MAY upload.
-              ? (isAdmin || role === 'gudoomiye' || role === 'head_of_cashiers' || isReceiver) && !!user && user.id !== cashout.cashier_id
+              // Level 1: the statement must be independent — never the collector, the receiving cashier or whoever prepared / counted it.
+              ? (isAdmin || role === 'gudoomiye' || role === 'head_of_cashiers') && !!user && ![cashout.cashier_id, cashout.receiver_user_id, cashout.created_by, cashout.head_of_cashiers_id].includes(user.id)
               : (isAdmin || role === 'gudoomiye' || role === 'head_of_cashiers') && !!user && user.id !== cashout.cashier_id && user.id !== cashout.head_of_cashiers_id}
             onUpload={() => open('statement')} />
           <AttachmentsCard cashout={cashout} />

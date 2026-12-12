@@ -20,7 +20,7 @@ const { computeAssignment } = require('../lib/cashierAssignment');
 const { getTimezone } = require('../lib/autoBilling');
 const { buildCashoutDocx } = require('../lib/documentGenerators');
 const { rejectIfInfected } = require('../lib/virusScan');
-const { createStaffNotification, logNotificationFailure } = require('../lib/staffNotifications');
+const { createStaffNotification, logNotificationFailure, bilingual } = require('../lib/staffNotifications');
 
 const router = express.Router();
 
@@ -54,6 +54,19 @@ const CASHIER = 'cashier';
 const VIEW_ROLES_WITH_CASHIER = [...VIEW_ROLES, CASHIER];
 const LEVEL1_CREATE_ROLES = ['admin', CASHIER];
 const ACK_OVERRIDE_MIN = 10;
+// A cashier never sees the tolerance / admin-threshold numbers (he and a
+// collector could otherwise agree amounts just inside them): only pass/fail
+// style hints (variance_status, needs_admin) remain. `hidden` tells the form.
+const HIDDEN_CONTROLS = Object.freeze({ hidden: true });
+function hideControls(row) {
+  if (!row) return row;
+  const { tolerance_usd: _t, admin_threshold_usd: _a, control_shortage_usd: _c, ...rest } = row;
+  if (rest.breakdown && rest.breakdown.control) {
+    const { control: _ctl, ...b } = rest.breakdown;
+    rest.breakdown = b;
+  }
+  return rest;
+}
 const isCashier = (user) => String((user && user.role) || '').toLowerCase() === CASHIER;
 // A cashier's view of one cashout: only a level-1 handover he received.
 const cashierMaySee = (user, cashout) => Number(cashout.level) === 1 && Number(cashout.receiver_user_id) === Number(user.id);
@@ -271,6 +284,7 @@ router.get('/', authenticateToken, requireRole(...VIEW_ROLES_WITH_CASHIER), asyn
       ...r, covered_payment_count: ids ? ids.length : null, covered_unapplied_count: uids ? uids.length : 0, ...depositInfo(r, deposits.get(r.id) || [], rates.get(r.id)),
     }));
     if (depositFilter) rows = rows.filter((r) => r.deposit_status === depositFilter);
+    if (isCashier(req.user)) rows = rows.map(hideControls);
     res.json({ data: rows });
   } catch (err) {
     res.status(500).json({ error: { message: 'Failed to list cashouts.', code: 'INTERNAL' } });
@@ -285,7 +299,8 @@ router.get('/meta', authenticateToken, requireRole(...VIEW_ROLES_WITH_CASHIER), 
     const controls = await getCashoutControls();
     const accounts = await pool.query(`SELECT id, name, type, account_ref FROM cashout_deposit_accounts WHERE active = TRUE ORDER BY name`);
     const since = await require('../lib/cashoutCalculations').getCashoutV2Since();
-    res.json({ data: { denominations: DENOMINATIONS, currencies: CURRENCIES, controls, deposit_accounts: accounts.rows, cashout_v2_since: since } });
+    const cashierView = isCashier(req.user);
+    res.json({ data: { denominations: DENOMINATIONS, currencies: CURRENCIES, controls: cashierView ? HIDDEN_CONTROLS : controls, deposit_accounts: cashierView ? [] : accounts.rows, cashout_v2_since: since } });
   } catch (err) {
     res.status(500).json({ error: { message: 'Failed to load cashout settings.', code: 'INTERNAL' } });
   }
@@ -436,12 +451,17 @@ router.get('/collector-unapplied', authenticateToken, requireRole(...HOLDINGS_RO
   }
 });
 
-// PUT /collector-unapplied/:id/resolve { note } — admin, or a cashier whose
-// scope covers it (his Sub Zone / Group). A note is required ("applied
+// PUT /collector-unapplied/:id/resolve { note } — admin, or the gudoomiye of
+// the item's district (customer-based scope, fail closed). A CASHIER cannot
+// resolve: he is the person who receives that money, so closing an item
+// would let one person both hold and clear it (maker-checker). He sees the
+// open items and receives their cash through a level-1 handover instead
+// ('received' lines at create). The collector and the district gudoomiye
+// are notified of every resolution. A note is required ("applied
 // manually to invoice INV-…", "returned to the customer", ...). One-shot,
 // row-locked, audited. Resolving records nothing financial by itself: any
 // manual application is a separate, normal Billing payment.
-const RESOLVE_UNAPPLIED_ROLES = ['admin', 'cashier'];
+const RESOLVE_UNAPPLIED_ROLES = ['admin', 'gudoomiye'];
 router.put('/collector-unapplied/:id/resolve', authenticateToken, requireRole(...RESOLVE_UNAPPLIED_ROLES), async (req, res) => {
   const id = parseStrictId(String(req.params.id));
   if (id === null) return res.status(400).json({ error: { message: 'Invalid id.', code: 'VALIDATION' } });
@@ -465,9 +485,25 @@ router.put('/collector-unapplied/:id/resolve', authenticateToken, requireRole(..
     const upd = (await client.query(
       `UPDATE field_collections_unapplied SET status = 'resolved', resolved_by = $2, resolved_at = NOW(), resolution_note = $3 WHERE id = $1 RETURNING *`,
       [id, req.user.id, note])).rows[0];
+    const zr = (await client.query(
+      `SELECT COALESCE(fc.zone_id, (SELECT e.zone_id FROM employees e WHERE e.user_id = f.collector_user_id ORDER BY e.id LIMIT 1)) AS zone_id
+       FROM field_collections_unapplied f LEFT JOIN customers fc ON fc.id = f.customer_id WHERE f.id = $1`, [id])).rows[0];
     await client.query('COMMIT');
     await logAudit({ actorId: req.user.id, actorUsername: req.user.username, action: 'collector.unapplied_resolved', entityType: 'field_collection_unapplied', entityId: id, before: row, after: upd })
       .catch((e) => console.error('unapplied resolve audit failed:', e && e.message));
+    const who = new Set([row.collector_user_id, ...(zr && zr.zone_id ? await require('../lib/handover').districtApprovers(zr.zone_id) : [])]);
+    who.delete(req.user.id);
+    for (const recipientId of who) {
+      try {
+        await createStaffNotification({
+          recipientId, eventType: 'collector.unapplied_resolved', entityType: 'field_collection_unapplied', entityId: id,
+          title: bilingual(`Lacagta berrinka aan la dhejin #${id}: ${req.user.username} ayaa xalliyay`, `Unapplied field collection #${id} resolved by ${req.user.username}`),
+          body: bilingual(`Qoraal: ${note.slice(0, 200)}`, `Note: ${note.slice(0, 200)}`),
+        });
+      } catch (e) {
+        logNotificationFailure('collector.unapplied_resolved', e);
+      }
+    }
     res.json({ data: { ...upd, amount: Number(upd.amount) } });
   } catch (err) {
     await client.query('ROLLBACK').catch(() => {});
@@ -650,7 +686,7 @@ router.get('/reconciliation-preview', authenticateToken, requireRole(...CREATE_R
     // Level 1: the collector's open unapplied field collections (cash items
     // may be marked "received in cash" on the handover).
     const unapplied = sub.level === 1 ? await listHandoverUnapplied(cashierId) : [];
-    res.json({ data: { ...recon, level: sub.level, overlapsExistingCashout: overlap, breakdown, electronic, controls, rate, unapplied, periodInFuture: periodEnd.getTime() > Date.now() + FUTURE_SKEW_MS } });
+    res.json({ data: { ...recon, level: sub.level, overlapsExistingCashout: overlap, breakdown, electronic, controls: isCashier(req.user) ? HIDDEN_CONTROLS : controls, rate, unapplied, periodInFuture: periodEnd.getTime() > Date.now() + FUTURE_SKEW_MS } });
   } catch (err) {
     res.status(500).json({ error: { message: 'Failed to compute reconciliation preview.', code: 'INTERNAL' } });
   }
@@ -753,12 +789,12 @@ router.get('/:id', authenticateToken, requireRole(...VIEW_ROLES_WITH_CASHIER), a
     const timeline = await loadTimeline(id);
     const rates = await loadLegacyRates([cashout]);
     const { covered_payment_ids: coveredIds, covered_unapplied_ids: coveredUnapplied, ...rest } = cashout;
-    res.json({ data: {
+    res.json({ data: (isCashier(req.user) ? hideControls : (x) => x)({
       ...rest, covered_payment_count: coveredIds ? coveredIds.length : null, covered_unapplied_count: coveredUnapplied ? coveredUnapplied.length : 0,
       statement_required: needsStatement(cashout), statement_count: attachments.rows.filter((a) => a.kind === 'statement').length,
       debt: debt.rows[0] || null, shortage_record: shortage.rows[0] || null, attachments: attachments.rows, reconciliation: recon,
       deposits, ...depositInfo(cashout, deposits, rates.get(id)), electronic, timeline,
-    } });
+    }) });
   } catch (err) {
     res.status(500).json({ error: { message: 'Failed to load cashout.', code: 'INTERNAL' } });
   }
@@ -877,7 +913,8 @@ async function resolveReceiver(req) {
 router.post('/', authenticateToken, requireRole(...CREATE_ROLES, CASHIER), async (req, res) => {
   const { zone_id, cashier_id, period_start, period_end, shortage_reason, remarks } = req.body || {};
   const levelRaw = req.body ? req.body.level : undefined;
-  const level = levelRaw === undefined || levelRaw === null ? 2 : Number(levelRaw);
+  // Strict: an integer 1 / 2 (or the strings '1' / '2') — never 1.5, '', true, [1]...
+  const level = levelRaw === undefined || levelRaw === null ? 2 : (levelRaw === 1 || levelRaw === '1' ? 1 : levelRaw === 2 || levelRaw === '2' ? 2 : NaN);
   if (![1, 2].includes(level)) return res.status(400).json({ error: { message: 'level must be 1 (collector handover) or 2 (cashier cashout).', code: 'VALIDATION' } });
   const role = String(req.user.role || '').toLowerCase();
   // A cashier creates level-1 handovers only; Head of Cashiers level 2 only.
@@ -1140,14 +1177,14 @@ router.post('/', authenticateToken, requireRole(...CREATE_ROLES, CASHIER), async
       try {
         await createStaffNotification({
           recipientId: cashierId, eventType: 'cashout.handover_created', entityType: 'cashout', entityId: cashout.id,
-          title: `Handover ${cashout.cashout_number}: please confirm the amounts`,
-          body: `Your cashier counted ${fmtTotals(built.breakdown.totals)}. Open Handovers in the collector app to confirm or dispute.`,
+          title: bilingual(`Wareejinta ${cashout.cashout_number}: fadlan xaqiiji lacagaha`, `Handover ${cashout.cashout_number}: please confirm the amounts`),
+          body: bilingual(`Qaybiyahaagu wuxuu tiriyay ${fmtTotals(built.breakdown.totals)}. Fur Wareejinta app-ka ururiyaha si aad u xaqiijiso ama u diido.`, `Your cashier counted ${fmtTotals(built.breakdown.totals)}. Open Handovers in the collector app to confirm or dispute.`),
         });
       } catch (e) {
         logNotificationFailure('cashout.handover_created', e);
       }
     }
-    res.status(201).json({ data: { ...cashout, covered_payment_count: storedIds.length, shortage_record: shortageRecord, reconciliation: recon } });
+    res.status(201).json({ data: (isCashier(req.user) ? hideControls : (x) => x)({ ...cashout, covered_payment_count: storedIds.length, shortage_record: shortageRecord, reconciliation: recon }) });
   } catch (err) {
     await client.query('ROLLBACK').catch(() => {});
     if (err.code === '23505') return res.status(409).json({ error: { message: 'Duplicate cashout number — retry.', code: 'CONFLICT' } });
@@ -1263,14 +1300,15 @@ async function lockCashoutForChange(client, id) {
 
 // Level-1 decision by gudoomiye / admin: tell the collector and the
 // receiving cashier. Best effort (never undoes the decision).
+const SO_DECISION = { approved: 'la ansixiyay', rejected: 'la diiday', voided: 'la baabi\'iyay' };
 async function notifyHandoverDecision(cashout, decision, actor) {
   const recipients = [...new Set([cashout.cashier_id, cashout.receiver_user_id].filter((x) => x && x !== actor.id))];
   for (const recipientId of recipients) {
     try {
       await createStaffNotification({
         recipientId, eventType: `cashout.handover_${decision}`, entityType: 'cashout', entityId: cashout.id,
-        title: `Handover ${cashout.cashout_number} ${decision}`,
-        body: `Handover ${cashout.cashout_number} was ${decision} by ${actor.username}.`,
+        title: bilingual(`Wareejinta ${cashout.cashout_number}: ${SO_DECISION[decision] || decision}`, `Handover ${cashout.cashout_number} ${decision}`),
+        body: bilingual(`Wareejinta ${cashout.cashout_number} waxaa ${SO_DECISION[decision] || decision} ${actor.username}.`, `Handover ${cashout.cashout_number} was ${decision} by ${actor.username}.`),
       });
     } catch (e) {
       logNotificationFailure(`cashout.handover_${decision}`, e);
@@ -1458,7 +1496,7 @@ router.put('/:id/reject', authenticateToken, requireRole(...APPROVE_ROLES), asyn
 
 // Void, not delete (OD-1) — allowed only pre-approval (pending or rejected).
 // Row + audit trail always preserved; its shortage is cancelled.
-router.put('/:id/void', authenticateToken, requireRole(...VOID_ROLES), async (req, res) => {
+router.put('/:id/void', authenticateToken, requireRole(...VOID_ROLES, CASHIER), async (req, res) => {
   const id = parseStrictId(req.params.id);
   if (id === null) return res.status(400).json({ error: { message: 'Invalid cashout id.', code: 'VALIDATION' } });
   const reason = (req.body?.reason || '').trim();
@@ -1468,6 +1506,16 @@ router.put('/:id/void', authenticateToken, requireRole(...VOID_ROLES), async (re
     await client.query('BEGIN');
     const cashout = await lockCashoutForChange(client, id);
     if (!cashout) { await client.query('ROLLBACK'); return res.status(404).json({ error: { message: 'Cashout not found.', code: 'NOT_FOUND' } }); }
+    // A cashier may void ONLY a level-1 handover he received that is still
+    // pending and not yet answered by the collector (a mistaken count).
+    if (isCashier(req.user) && !(Number(cashout.level) === 1 && Number(cashout.receiver_user_id) === Number(req.user.id))) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ error: { message: 'Cashout not found.', code: 'NOT_FOUND' } });
+    }
+    if (isCashier(req.user) && !(cashout.status === 'pending' && cashout.ack_status === 'pending')) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({ error: { message: 'You can only void a handover the collector has not answered yet.', code: 'NOT_VOIDABLE' } });
+    }
     if (cashout.status === 'approved') { await client.query('ROLLBACK'); return res.status(400).json({ error: { message: 'Cannot void an approved cashout — it is a finalized financial record.', code: 'VALIDATION' } }); }
     if (cashout.status === 'voided') { await client.query('ROLLBACK'); return res.status(409).json({ error: { message: 'This cashout is already voided.', code: 'CONFLICT' } }); }
     const updated = await client.query(
@@ -1509,7 +1557,7 @@ router.post('/:id/attachments', authenticateToken, requireRole(...VIEW_ROLES_WIT
     return res.status(400).json({ error: { message: `document_type must be one of: ${DOCUMENT_TYPES.join(', ')}.`, code: 'VALIDATION' } });
   }
   try {
-    const coRes = await pool.query('SELECT zone_id, status, cashier_id, head_of_cashiers_id, level, receiver_user_id FROM cashouts WHERE id = $1', [id]);
+    const coRes = await pool.query('SELECT zone_id, status, cashier_id, head_of_cashiers_id, level, receiver_user_id, created_by FROM cashouts WHERE id = $1', [id]);
     if (coRes.rows.length === 0) {
       fs.unlink(req.file.path, () => {});
       return res.status(404).json({ error: { message: 'Cashout not found.', code: 'NOT_FOUND' } });
@@ -1524,10 +1572,14 @@ router.post('/:id/attachments', authenticateToken, requireRole(...VIEW_ROLES_WIT
     // money's owner is the COLLECTOR (subject) — the receiving cashier who
     // counted it MAY upload the statement he checked the codes against.
     const co = coRes.rows[0];
-    const conflicted = Number(co.level) === 1 ? [co.cashier_id] : [co.cashier_id, co.head_of_cashiers_id];
+    // Level 1: the statement must be independent of the collector (subject),
+    // the receiving cashier and whoever prepared / counted it. gudoomiye /
+    // admin / a Head of Cashiers not involved may upload it.
+    const l1Parties = Number(co.level) === 1 ? [co.cashier_id, co.receiver_user_id, co.created_by, co.head_of_cashiers_id] : null;
+    const conflicted = l1Parties || [co.cashier_id, co.head_of_cashiers_id];
     if (documentType === 'merchant_statement' && conflicted.includes(req.user.id)) {
       fs.unlink(req.file.path, () => {});
-      return res.status(403).json({ error: { message: Number(co.level) === 1 ? 'The collector whose money this is cannot upload its merchant statement.' : 'The cashier or the Head of Cashiers who prepared this cashout cannot upload its merchant statement.', code: 'STATEMENT_UPLOADER_CONFLICT' } });
+      return res.status(403).json({ error: { message: Number(co.level) === 1 ? 'The collector, the receiving cashier and the person who prepared this handover cannot upload its merchant statement — it must come from someone independent.' : 'The cashier or the Head of Cashiers who prepared this cashout cannot upload its merchant statement.', code: 'STATEMENT_UPLOADER_CONFLICT' } });
     }
     const inserted = await pool.query(
       `INSERT INTO cashout_attachments (cashout_id, document_type, original_filename, storage_path, mime_type, file_size, uploaded_by, kind)

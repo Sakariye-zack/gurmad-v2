@@ -75,7 +75,11 @@ function CashoutForm({ onClose, prefill }) {
   const preview = useReconciliationPreview(cashierId, startIso, endIso, previewOpts);
   const assignment = useAssignmentPreview(cashierId, startIso, endIso, previewOpts);
   const p = preview.data?.data;
-  const controls = p?.controls || meta?.controls || { tolerance_usd: 1, admin_threshold_usd: 10 };
+  // A cashier is never sent the tolerance / threshold numbers (controls.hidden):
+  // any shortage then asks for a reason and the server decides the result.
+  const rawControls = p?.controls || meta?.controls || { tolerance_usd: 1, admin_threshold_usd: 10 };
+  const controlsHidden = !!rawControls.hidden;
+  const controls = controlsHidden ? { tolerance_usd: 0, admin_threshold_usd: Number.POSITIVE_INFINITY } : rawControls;
 
   function pickCashier(id) {
     setCashierId(id);
@@ -281,9 +285,9 @@ function CashoutForm({ onClose, prefill }) {
             <div className={`co-result ${estimate.status}`}>
               <span className="t">{t(`co2.form.result.${estimate.status}`)}</span>
               <span className="co-note">
-                USD {fmtDiff(estimate.diffs.USD, 'USD')} · SLSH {fmtDiff(estimate.diffs.SLSH, 'SLSH')} · {t('co2.form.toleranceIs', undefined, { tol: fmtMoney(controls.tolerance_usd, 'USD') })}
+                USD {fmtDiff(estimate.diffs.USD, 'USD')} · SLSH {fmtDiff(estimate.diffs.SLSH, 'SLSH')} · {controlsHidden ? t('ho.form.exactHint') : t('co2.form.toleranceIs', undefined, { tol: fmtMoney(controls.tolerance_usd, 'USD') })}
               </span>
-              {estimate.needsAdmin && <span className="co-err"><AlertTriangle size={12} style={{ verticalAlign: '-2px' }} /> {t('co2.form.needsAdmin', undefined, { thr: fmtMoney(controls.admin_threshold_usd, 'USD') })}</span>}
+              {estimate.needsAdmin && !controlsHidden && <span className="co-err"><AlertTriangle size={12} style={{ verticalAlign: '-2px' }} /> {t('co2.form.needsAdmin', undefined, { thr: fmtMoney(controls.admin_threshold_usd, 'USD') })}</span>}
             </div>
           )}
           {estimate?.noRate && <div className="co-warn">{t('co2.form.noRate')}</div>}

@@ -42,7 +42,13 @@ export function useHandovers() {
     return res.data;
   }, [fetchNow]);
 
-  return { data, loading, error, reload, acknowledge, dispute };
+  const withdrawDispute = useCallback(async (item) => {
+    const res = await apiClient.post(`/v2/collection-sync/handovers/${item.id}/withdraw-dispute`, {});
+    await fetchNow();
+    return res.data;
+  }, [fetchNow]);
+
+  return { data, loading, error, reload, acknowledge, dispute, withdrawDispute };
 }
 
 // Server error code -> i18n key. The server's own text is never rendered raw.
@@ -54,6 +60,7 @@ export const HANDOVER_ERROR_KEYS = {
   MAKER_CHECKER: 'ho.err.makerChecker',
   NOT_FOUND: 'ho.err.notFound',
   VALIDATION: 'ho.err.validation',
+  NOT_DISPUTED: 'ho.err.notDisputed',
 };
 export function handoverErrorKey(err) {
   if (!navigator.onLine || err?.status === undefined) return 'ho.err.offline';

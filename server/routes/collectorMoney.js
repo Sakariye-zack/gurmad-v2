@@ -202,7 +202,7 @@ router.get('/handovers', requireRole(...HANDOVER_ROLES), async (req, res) => {
   }
 });
 
-for (const [path, fn] of [['acknowledge', handover.acknowledge], ['dispute', handover.dispute]]) {
+for (const [path, fn] of [['acknowledge', handover.acknowledge], ['dispute', handover.dispute], ['withdraw-dispute', (user, id) => handover.withdrawDispute(user, id)]]) {
   router.post(`/handovers/:id/${path}`, requireRole(...HANDOVER_ROLES), async (req, res) => {
     const id = handoverId(req.params.id);
     if (id === null) return bad(res, 'Handover not found.', 'NOT_FOUND', 404);

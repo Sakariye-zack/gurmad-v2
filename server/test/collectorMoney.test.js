@@ -646,10 +646,12 @@ test('P1-1: a rejected offline payment is kept as unapplied (idempotent), counte
   // resolve: collector / out-of-scope cashier / missing note refused
   const url = `/cashouts/collector-unapplied/${rows[0].id}/resolve`;
   assert.equal((await api('PUT', url, { token: sz.token, body: { note: 'returned to customer' } })).status, 403);
-  assert.equal((await api('PUT', url, { token: w.tokens.cashierB, body: { note: 'returned to customer' } })).status, 404);
+  // phase 2 (review): a cashier never resolves — he receives that money, so he cannot also clear it
+  assert.equal((await api('PUT', url, { token: w.tokens.cashierB, body: { note: 'returned to customer' } })).status, 403);
+  assert.equal((await api('PUT', url, { token: w.tokens.cashier, body: { note: 'returned to customer' } })).status, 403);
   assert.equal((await api('PUT', url, { token: w.tokens.head, body: { note: 'returned to customer' } })).status, 403);
-  assert.equal((await api('PUT', url, { token: w.tokens.cashier, body: { note: 'ok' } })).status, 400);
-  const ok = await api('PUT', url, { token: w.tokens.cashier, body: { note: 'Returned the $6 to the customer' } });
+  assert.equal((await api('PUT', url, { token: w.tokens.gudoomiye, body: { note: 'ok' } })).status, 400);
+  const ok = await api('PUT', url, { token: w.tokens.gudoomiye, body: { note: 'Returned the $6 to the customer' } });
   assert.equal(ok.status, 200, JSON.stringify(ok.body));
   assert.equal(ok.data.status, 'resolved');
   assert.equal((await api('PUT', url, { token: w.tokens.admin, body: { note: 'again again' } })).status, 409);

@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { UserCircle2, HandCoins, AlertTriangle, CalendarDays } from 'lucide-react';
-import { PageHeader, Button, LoadingState, ErrorState, Modal, useToast } from '../../components/ui/index.js';
-import { useMyCollectors, useResolveUnapplied } from '../../hooks/useCashouts.js';
+import { PageHeader, Button, LoadingState, ErrorState } from '../../components/ui/index.js';
+import { useMyCollectors } from '../../hooks/useCashouts.js';
 import { useI18n } from '../../i18n/I18nContext.jsx';
 import { fmtDate, fmtDateTime } from './financeUtils.js';
 import { fmtMoney, fmtPair, ageDays } from './cashoutUtils.js';
@@ -20,13 +20,9 @@ const localToday = () => { const d = new Date(); d.setHours(0, 0, 0, 0); return 
 
 export default function MyCollectorsPage() {
   const { t } = useI18n();
-  const toast = useToast();
   const [range, setRange] = useState({ from: '', to: '' });
   const { data, isLoading, error, refetch } = useMyCollectors({ dateFrom: range.from || undefined, dateTo: range.to || undefined });
-  const resolve = useResolveUnapplied();
   const [form, setForm] = useState(null);
-  const [open, setOpen] = useState(null);
-  const [note, setNote] = useState('');
   const d = data?.data;
   const collectors = d?.collectors || [];
 
@@ -34,16 +30,6 @@ export default function MyCollectorsPage() {
     const oldest = c.to_hand_over.oldest_at ? new Date(new Date(c.to_hand_over.oldest_at).getTime() - 1000) : localToday();
     setForm({ level: 1, cashierId: c.collector_id, periodStart: oldest, periodEnd: new Date() });
   };
-  const submitResolve = async () => {
-    try {
-      await resolve.mutateAsync({ id: open.id, note: note.trim() });
-      toast.success(t('co2.ua.resolved'));
-      setOpen(null); setNote('');
-    } catch (err) {
-      toast.error(err.message);
-    }
-  };
-
   return (
     <div>
       <PageHeader icon={UserCircle2} title={t('nav.myCollectors')} subtitle={t('ho.mc.subtitle')} />
@@ -107,7 +93,7 @@ export default function MyCollectorsPage() {
                         <span><b>{fmtMoney(u.amount, u.currency)}</b> · {u.customer_name || t('co2.ua.unknownCustomer')} · {u.method}{u.reference_code ? ` ${u.reference_code}` : ''}<br /><span className="co-muted">{u.reject_code} · {fmtDateTime(u.captured_at || u.created_at)}</span></span>
                         {u.in_handover
                           ? <Chip tone="info" flat>{t('ho.mc.inHandover')}</Chip>
-                          : <Button variant="secondary" onClick={() => { setOpen({ ...u, collector_name: c.name }); setNote(''); }}>{t('co2.ua.resolve')}</Button>}
+                          : <Chip tone="warning" flat title={t('ho.mc.resolveHint')}>{t('ho.mc.receiveOrAsk')}</Chip>}
                       </li>
                     ))}
                   </ul>
@@ -157,19 +143,6 @@ export default function MyCollectorsPage() {
       </div>
 
       <CashoutFormModal open={!!form} prefill={form} onClose={() => setForm(null)} />
-      <Modal
-        open={!!open}
-        onClose={() => setOpen(null)}
-        title={t('co2.ua.resolveTitle')}
-        footer={(<>
-          <Button variant="secondary" onClick={() => setOpen(null)}>{t('common.cancel')}</Button>
-          <Button onClick={submitResolve} disabled={resolve.isPending || note.trim().length < 5}>{t('co2.ua.resolve')}</Button>
-        </>)}
-      >
-        {open && <p style={{ marginTop: 0 }}>{open.collector_name} · {fmtMoney(open.amount, open.currency)} · {open.reject_code}</p>}
-        <label htmlFor="mc-ua-note" style={{ fontWeight: 700, fontSize: 13 }}>{t('co2.ua.note')}</label>
-        <textarea id="mc-ua-note" className="co-input" rows={3} maxLength={500} value={note} onChange={(e) => setNote(e.target.value)} style={{ width: '100%', marginTop: 6 }} placeholder={t('co2.ua.notePlaceholder')} />
-      </Modal>
     </div>
   );
 }

@@ -318,9 +318,14 @@ test('level-1 electronic: manual eDahab/ZAAD confirmed here clears "unconfirmed"
   assert.equal(a.data.auto_approved, false);
   assert.equal(a.data.pending_reason, 'statement_missing');
   assert.equal((await row(co.id)).status, 'pending');
-  // uploader rule at level 1: the collector (owner) never; the receiving cashier may
+  // independence at level 1: the collector never; the receiving cashier / preparer never
   assert.equal((await upload(`/cashouts/${co.id}/attachments`, sz.token, { document_type: 'merchant_statement' })).status, 403, 'collector role cannot reach it');
-  const up = await upload(`/cashouts/${co.id}/attachments`, cashier.token, { document_type: 'merchant_statement' });
+  const mine1 = await upload(`/cashouts/${co.id}/attachments`, cashier.token, { document_type: 'merchant_statement' });
+  assert.equal(mine1.status, 403, JSON.stringify(mine1.body));
+  assert.equal(mine1.body.error.code, 'STATEMENT_UPLOADER_CONFLICT');
+  // he may still attach other evidence
+  assert.equal((await upload(`/cashouts/${co.id}/attachments`, cashier.token, { document_type: 'cash_handover_evidence' })).status, 201);
+  const up = await upload(`/cashouts/${co.id}/attachments`, w.tokens.gudoomiye, { document_type: 'merchant_statement' });
   assert.equal(up.status, 201, JSON.stringify(up.body));
   const outsider = await mkCashier(w);
   assert.equal((await upload(`/cashouts/${co.id}/attachments`, outsider.token, { document_type: 'merchant_statement' })).status, 404, 'another cashier cannot touch it');
@@ -336,15 +341,15 @@ test('level-1 electronic: manual eDahab/ZAAD confirmed here clears "unconfirmed"
 test('acknowledge: balanced -> auto-approved by the system; shortage / needs_admin stay pending for approvers', async () => {
   const w = await setupWorld();
   const cashier = await mkCashier(w);
-  // balanced (short 0.50 within the $1 tolerance)
+  // exactly balanced
   const sz = await mkSubZone(w, { cashier });
   await collect(w, sz, 10);
-  const h = await handover(w, cashier, sz, { cash: { USD: 9.5 } });
+  const h = await handover(w, cashier, sz);
   assert.equal(h.r.status, 201, JSON.stringify(h.r.body));
   const co = await row(h.r.data.id);
   assert.equal(co.variance_status, 'balanced');
   // wrong totals -> AMOUNTS_CHANGED; missing -> 400
-  assert.equal((await ack(sz, co, { USD: 10, SLSH: 0 })).body.error.code, 'AMOUNTS_CHANGED');
+  assert.equal((await ack(sz, co, { USD: 9, SLSH: 0 })).body.error.code, 'AMOUNTS_CHANGED');
   assert.equal((await api('POST', `/collection-sync/handovers/${co.id}/acknowledge`, { token: sz.token, body: {} })).status, 400);
   const a = await ack(sz, co);
   assert.equal(a.status, 200, JSON.stringify(a.body));
@@ -356,12 +361,31 @@ test('acknowledge: balanced -> auto-approved by the system; shortage / needs_adm
   assert.equal(au.rows[0].actor_username, 'system');
   assert.equal((await db.query(`SELECT 1 FROM v2_audit_log WHERE action = 'cashout.acknowledged' AND entity_id = $1 AND actor_id = $2`, [co.id, sz.col.uid])).rows.length, 1);
   assert.equal((await db.query(`SELECT 1 FROM v2_staff_notifications WHERE recipient_id = $1 AND entity_id = $2 AND event_type = 'cashout.handover_approved'`, [cashier.id, co.id])).rows.length, 1);
-  // shortage of $1.50 recorded for the COLLECTOR
-  const sh = (await db.query('SELECT * FROM cashout_shortages WHERE cashout_id = $1', [co.id])).rows[0];
-  assert.equal(sh.cashier_id, sz.col.uid);
-  assert.equal(Number(sh.shortage_amount), 0.5);
   // second acknowledge -> 409
   assert.equal((await ack(sz, co)).status, 409);
+
+  // a shortage INSIDE the tolerance (0.50 of a $1 tolerance) is NOT auto-approved any more:
+  // the tolerance cannot be farmed between cashier and collector; the shortage is recorded
+  // against the COLLECTOR and a manager reviews it.
+  const szT = await mkSubZone(w, { cashier });
+  await collect(w, szT, 10);
+  const hT = await handover(w, cashier, szT, { cash: { USD: 9.5 } });
+  assert.equal(hT.r.status, 201, JSON.stringify(hT.r.body));
+  const coT = await row(hT.r.data.id);
+  assert.equal(coT.variance_status, 'balanced');
+  const aT = await ack(szT, coT);
+  assert.equal(aT.data.auto_approved, false);
+  assert.equal(aT.data.pending_reason, 'variance_nonzero');
+  const sh = (await db.query('SELECT * FROM cashout_shortages WHERE cashout_id = $1', [coT.id])).rows[0];
+  assert.equal(sh.cashier_id, szT.col.uid);
+  assert.equal(Number(sh.shortage_amount), 0.5);
+  // ...and so does a surplus
+  const szS = await mkSubZone(w, { cashier });
+  await collect(w, szS, 10);
+  const hS = await handover(w, cashier, szS, { addCash: { USD: 0.5 } });
+  assert.equal((await ack(szS, await row(hS.r.data.id))).data.pending_reason, 'variance_nonzero');
+  // audit rows are written with the change
+  assert.equal((await db.query(`SELECT 1 FROM v2_audit_log WHERE action = 'cashout.acknowledged' AND entity_id = $1`, [coT.id])).rows.length, 1);
 
   // shortage above tolerance: reason required, stays pending after ack
   const sz2 = await mkSubZone(w, { cashier });
@@ -413,7 +437,7 @@ test('dispute: note rules, stays pending, notifies, only gudoomiye/admin resolve
   // cashier / head of cashiers cannot resolve
   assert.equal((await api('PUT', `/cashouts/${id}/approve`, { token: cashier.token, body: { reason: 'looks fine to me' } })).status, 403);
   assert.equal((await api('PUT', `/cashouts/${id}/reject`, { token: cashier.token, body: { reason: 'x' } })).status, 403);
-  assert.equal((await api('PUT', `/cashouts/${id}/void`, { token: cashier.token, body: { reason: 'x' } })).status, 403);
+  assert.equal((await api('PUT', `/cashouts/${id}/void`, { token: cashier.token, body: { reason: 'x' } })).status, 409, 'cashier may void only an unanswered handover');
   assert.equal((await api('PUT', `/cashouts/${id}/approve`, { token: w.tokens.head, body: { reason: 'looks fine to me' } })).status, 403);
   // gudoomiye: reason required (>= 10 chars)
   assert.equal((await api('PUT', `/cashouts/${id}/approve`, { token: w.tokens.gudoomiye, body: {} })).body.error.code, 'ACK_REQUIRED');
@@ -474,7 +498,7 @@ test('maker-checker + IDOR: only the subject answers; cashier sees only his rece
   assert.equal((await api('GET', '/cashouts/my-collectors?date_from=nope', { token: cashier.token })).status, 400);
   // unapplied resolve outside his scope -> 404
   const u2 = await unapplied(sz2, 1);
-  assert.equal((await api('PUT', `/cashouts/collector-unapplied/${u2.id}/resolve`, { token: cashier.token, body: { note: 'returned to customer' } })).status, 404);
+  assert.equal((await api('PUT', `/cashouts/collector-unapplied/${u2.id}/resolve`, { token: cashier.token, body: { note: 'returned to customer' } })).status, 403);
   // the counting cashier never confirms: forced conflict -> MAKER_CHECKER
   await db.query('UPDATE cashouts SET head_of_cashiers_id = $1 WHERE id = $2', [sz.col.uid, co.id]);
   assert.equal((await ack(sz, co)).body.error.code, 'MAKER_CHECKER');
@@ -643,10 +667,160 @@ test('an unapplied item received on a live handover cannot be resolved separatel
   const p = (await preview(cashier.token, sz.col.uid, start, end)).data;
   const ok = await api('POST', '/cashouts', { token: cashier.token, body: body1(w, sz, start, end, counts(p, { addCash: { USD: 2 } }), { unapplied_received_ids: [u.id] }) });
   assert.equal(ok.status, 201, JSON.stringify(ok.body));
-  const res = await api('PUT', `/cashouts/collector-unapplied/${u.id}/resolve`, { token: cashier.token, body: { note: 'returned to customer' } });
+  const res = await api('PUT', `/cashouts/collector-unapplied/${u.id}/resolve`, { token: w.tokens.gudoomiye, body: { note: 'returned to customer' } });
   assert.equal(res.status, 409, JSON.stringify(res.body));
   assert.equal(res.body.error.code, 'IN_HANDOVER');
   assert.equal((await db.query('SELECT status FROM field_collections_unapplied WHERE id = $1', [u.id])).rows[0].status, 'open');
   assert.equal((await api('PUT', `/cashouts/${ok.data.id}/void`, { token: w.tokens.admin, body: { reason: 'recount' } })).status, 200);
-  assert.equal((await api('PUT', `/cashouts/collector-unapplied/${u.id}/resolve`, { token: cashier.token, body: { note: 'returned to customer' } })).status, 200);
+  assert.equal((await api('PUT', `/cashouts/collector-unapplied/${u.id}/resolve`, { token: w.tokens.gudoomiye, body: { note: 'returned to customer' } })).status, 200);
+});
+
+
+// ---------------- review round fixes ----------------
+
+test('auto-approval with manual electronic money needs an INDEPENDENT statement (not receiver / preparer / collector)', async () => {
+  const w = await setupWorld();
+  const cashier = await mkCashier(w);
+  const sz = await mkSubZone(w, { cashier });
+  await collect(w, sz, 5);
+  await collect(w, sz, 4, { method: 'edahab' });
+  const h = await handover(w, cashier, sz);
+  assert.equal(h.r.status, 201, JSON.stringify(h.r.body));
+  const co = await row(h.r.data.id);
+  // a statement planted by the receiver directly in the table (bypassing the route) does not count
+  await db.query("INSERT INTO cashout_attachments (cashout_id, document_type, original_filename, storage_path, uploaded_by, kind) VALUES ($1,'merchant_statement','s.png','x/s.png',$2,'statement')", [co.id, cashier.id]);
+  const a = await ack(sz, co);
+  assert.equal(a.data.auto_approved, false);
+  assert.equal(a.data.pending_reason, 'statement_missing');
+  // an independent one (head of cashiers uploads through the route? preparer = cashier, head is not involved)
+  const up = await upload(`/cashouts/${co.id}/attachments`, w.tokens.head, { document_type: 'merchant_statement' });
+  assert.equal(up.status, 201, JSON.stringify(up.body));
+  const sz2 = await mkSubZone(w, { cashier });
+  await collect(w, sz2, 3);
+  await collect(w, sz2, 2, { method: 'edahab' });
+  const h2 = await handover(w, cashier, sz2);
+  const co2 = await row(h2.r.data.id);
+  assert.equal((await upload(`/cashouts/${co2.id}/attachments`, w.tokens.gudoomiye, { document_type: 'merchant_statement' })).status, 201);
+  const a2 = await ack(sz2, co2);
+  assert.equal(a2.data.auto_approved, true, JSON.stringify(a2.data));
+});
+
+test('cashier never sees tolerance numbers or deposit accounts; level must be a strict 1 or 2', async () => {
+  const w = await setupWorld();
+  const cashier = await mkCashier(w);
+  const sz = await mkSubZone(w, { cashier });
+  await collect(w, sz, 5);
+  const meta = (await api('GET', '/cashouts/meta', { token: cashier.token })).data;
+  assert.deepEqual(meta.deposit_accounts, []);
+  assert.deepEqual(meta.controls, { hidden: true });
+  const hm = (await api('GET', '/cashouts/meta', { token: w.tokens.head })).data;
+  assert.ok(hm.controls.tolerance_usd > 0);
+  const pv = await preview(cashier.token, sz.col.uid, hourAgo(), soon());
+  assert.deepEqual(pv.data.controls, { hidden: true });
+  const h = await handover(w, cashier, sz);
+  assert.equal(h.r.status, 201);
+  assert.equal(JSON.stringify(h.r.data).includes('tolerance_usd'), false);
+  const d = await api('GET', `/cashouts/${h.r.data.id}`, { token: cashier.token });
+  assert.equal(d.data.tolerance_usd, undefined);
+  assert.equal(d.data.admin_threshold_usd, undefined);
+  assert.equal(d.data.breakdown.control, undefined);
+  const list = await api('GET', '/cashouts', { token: cashier.token });
+  assert.equal(JSON.stringify(list.data).includes('admin_threshold_usd'), false);
+  // strict level
+  for (const bad of [1.5, '', true, [1], '1.0', 'x', 0, 3, {}]) {
+    const r = await api('POST', '/cashouts', { token: cashier.token, body: { level: bad, zone_id: w.zoneA.id, cashier_id: sz.col.uid, period_start: hourAgo(), period_end: soon(), cash_count: {} } });
+    assert.equal(r.status, 400, `level ${JSON.stringify(bad)}`);
+  }
+});
+
+test('unapplied resolve: cashier cannot; district gudoomiye / admin can; collector and manager are notified', async () => {
+  const w = await setupWorld();
+  const cashier = await mkCashier(w);
+  const sz = await mkSubZone(w, { cashier });
+  const u = await unapplied(sz, 3);
+  assert.equal((await api('PUT', `/cashouts/collector-unapplied/${u.id}/resolve`, { token: cashier.token, body: { note: 'returned to customer' } })).status, 403);
+  const ok = await api('PUT', `/cashouts/collector-unapplied/${u.id}/resolve`, { token: w.tokens.gudoomiye, body: { note: 'returned to customer' } });
+  assert.equal(ok.status, 200, JSON.stringify(ok.body));
+  const n = await db.query(`SELECT recipient_id, title FROM v2_staff_notifications WHERE event_type = 'collector.unapplied_resolved' AND entity_id = $1`, [u.id]);
+  assert.ok(n.rows.some((r) => r.recipient_id === sz.col.uid), 'collector told');
+  assert.match(n.rows[0].title, / \/ /, 'bilingual');
+  assert.equal((await db.query(`SELECT 1 FROM v2_audit_log WHERE action = 'collector.unapplied_resolved' AND entity_id = $1`, [u.id])).rows.length, 1);
+});
+
+test('collector withdraws a dispute; the receiving cashier voids his own unanswered handover only', async () => {
+  const w = await setupWorld();
+  const cashier = await mkCashier(w);
+  const other = await mkCashier(w);
+  const sz = await mkSubZone(w, { cashier });
+  await collect(w, sz, 6);
+  const h = await handover(w, cashier, sz);
+  const id = h.r.data.id;
+  const wd = (tok) => api('POST', `/collection-sync/handovers/${id}/withdraw-dispute`, { token: tok, body: {} });
+  assert.equal((await wd(sz.token)).status, 409, 'not disputed yet');
+  assert.equal((await dispute(sz, id, 'the amount is wrong')).status, 200);
+  assert.equal((await wd(cashier.token)).status, 403);
+  const r = await wd(sz.token);
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  const co = await row(id);
+  assert.deepEqual([co.ack_status, co.dispute_note], ['pending', null]);
+  assert.equal((await db.query(`SELECT 1 FROM v2_audit_log WHERE action = 'cashout.dispute_withdrawn' AND entity_id = $1`, [id])).rows.length, 1);
+  assert.equal((await db.query(`SELECT 1 FROM v2_staff_notifications WHERE event_type = 'cashout.handover_dispute_withdrawn' AND entity_id = $1 AND recipient_id = $2`, [id, cashier.id])).rows.length, 1);
+  assert.equal((await ack(sz, co)).status, 200, 'he can confirm now');
+  // cashier void rules: another cashier 404; answered one 409; his own unanswered one 200
+  assert.equal((await api('PUT', `/cashouts/${id}/void`, { token: other.token, body: { reason: 'mine' } })).status, 404);
+  assert.equal((await api('PUT', `/cashouts/${id}/void`, { token: cashier.token, body: { reason: 'oops' } })).status, 409);
+  const sz2 = await mkSubZone(w, { cashier });
+  await collect(w, sz2, 2);
+  const h2 = await handover(w, cashier, sz2);
+  assert.equal((await api('PUT', `/cashouts/${h2.r.data.id}/void`, { token: cashier.token, body: { reason: 'counted wrongly' } })).status, 200);
+  assert.equal((await row(h2.r.data.id)).status, 'voided');
+  // never a level-2 cashout
+  const l2 = await api('POST', '/cashouts', { token: w.tokens.head, body: { zone_id: w.zoneA.id, cashier_id: cashier.id, period_start: hourAgo(), period_end: soon(), cash_count: {} } });
+  assert.equal((await api('PUT', `/cashouts/${l2.data.id}/void`, { token: cashier.token, body: { reason: 'x' } })).status, 404);
+});
+
+test('My collectors: only payments / shortages inside the cashier\'s own scope', async () => {
+  const w = await setupWorld();
+  const cashierA = await mkCashier(w);
+  const cashierB = await mkCashier(w);
+  const sz = await mkSubZone(w, { cashier: cashierA });
+  // the SAME collector also serves a second Sub Zone held by cashier B
+  const g = await api('POST', '/groups', { token: w.tokens.admin, body: { zone_id: w.zoneA.id, code: 'HOX' + uniq(), name: 'HO X ' + uniq() } });
+  const r2 = await api('POST', '/routes', { token: w.tokens.admin, body: { group_id: g.data.id, code: 'HOXR' + uniq(), name: 'HO XR', work_days: ALL_DAYS, collector_user_id: sz.col.uid } });
+  await db.query('UPDATE routes SET cashier_user_id = $1 WHERE id = $2', [cashierB.id, r2.data.id]);
+  const c2 = await api('POST', '/customers', { token: w.tokens.admin, body: { customer_type: 'residential', name: 'HOX ' + uniq(), phone: '0659' + uniq().slice(-6).padStart(6, '0'), zone_id: w.zoneA.id, door_number: '9' + uniq(), fee: 5 } });
+  await db.query('UPDATE customers SET group_id = $1, route_id = $2 WHERE id = $3', [g.data.id, r2.data.id, c2.data.id]);
+  await collect(w, sz, 7);
+  const sz2like = { ...sz, custs: [c2.data] };
+  await collect(w, sz2like, 11, { cust: c2.data });
+  const a = (await api('GET', '/cashouts/my-collectors', { token: cashierA.token })).data.collectors.find((x) => x.collector_id === sz.col.uid);
+  assert.equal(a.collected_today.by_currency.USD, 7, 'A sees only his Sub Zone customers');
+  const b = (await api('GET', '/cashouts/my-collectors', { token: cashierB.token })).data.collectors.find((x) => x.collector_id === sz.col.uid);
+  assert.equal(b.collected_today.by_currency.USD, 11);
+});
+
+test('integrity: 120 SLSH unapplied items on one handover add up without rounding drift', async () => {
+  const w = await setupWorld();
+  await ensureRate(w);
+  const cashier = await mkCashier(w);
+  const sz = await mkSubZone(w, { cashier });
+  await collect(w, sz, 3);
+  const ids = [];
+  let total = 0;
+  for (let i = 0; i < 120; i++) {
+    const amt = 1000 + i * 37 + (i % 7); // whole shillings, awkward USD equivalents
+    ids.push((await unapplied(sz, amt, { currency: 'SLSH' })).id);
+    total += amt;
+  }
+  const start = hourAgo();
+  const end = soon();
+  const p = (await preview(cashier.token, sz.col.uid, start, end)).data;
+  const c = counts(p, { addCash: { SLSH: total } });
+  const ok = await api('POST', '/cashouts', { token: cashier.token, body: body1(w, sz, start, end, c, { unapplied_received_ids: ids }) });
+  assert.equal(ok.status, 201, JSON.stringify(ok.body));
+  const co = await row(ok.data.id);
+  assert.equal(co.covered_unapplied_ids.length, 120);
+  assert.equal(co.variance_status, 'balanced');
+  const integ = await api('POST', '/admin/integrity', { token: w.tokens.admin });
+  assert.ok(!integ.data.violations.some((v) => v.entity === 'cashout' && v.id === co.id), JSON.stringify(integ.data.violations.filter((v) => v.id === co.id)));
 });

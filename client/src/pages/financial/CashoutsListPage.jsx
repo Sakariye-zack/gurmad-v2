@@ -94,7 +94,7 @@ function StaffCashoutsPage() {
       })} />
 
       <CollectorHoldingsPanel query={holdings} />
-      <UnappliedPanel query={unapplied} canResolve={role === 'admin'} />
+      <UnappliedPanel query={unapplied} canResolve={role === 'admin' || role === 'gudoomiye'} />
 
       <div className="co-filters">
         <label className="co-search">

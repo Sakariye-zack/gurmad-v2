@@ -112,6 +112,7 @@ const PortalComplaintSubmit = lazy(() => import('../portal/pages/complaints/Port
 // Customer Portal's own separate identity system above).
 const CollectorApp = lazy(() => import('../collector/CollectorApp.jsx'));
 import CollectorRequireAuth from '../collector/CollectorRequireAuth.jsx';
+import RequireRole from '../components/RequireRole.jsx';
 const CollectorShell = lazy(() => import('../collector/CollectorShell.jsx'));
 const CollectorLoginScreen = lazy(() => import('../collector/screens/LoginScreen.jsx'));
 const CollectorHomeScreen = lazy(() => import('../collector/screens/HomeScreen.jsx'));
@@ -165,7 +166,7 @@ export const router = createBrowserRouter([
       { path: 'financial/debts', element: <DebtsView /> },
       { path: 'financial/cashouts', element: <CashoutsListPage /> },
       { path: 'financial/cashouts/:id', element: <CashoutDetailPage /> },
-      { path: 'financial/my-collectors', element: <MyCollectorsPage /> },
+      { path: 'financial/my-collectors', element: <RequireRole roles={['cashier']} to="/financial/cashouts"><MyCollectorsPage /></RequireRole> },
       { path: 'financial/exchange-rate', element: <ExchangeRatesPage /> },
       { path: 'reports', element: <ReportsPage /> },
       { path: 'billing', element: <BillingView /> },
@@ -270,7 +271,7 @@ export const router = createBrowserRouter([
           { path: 'sync', element: <CollectorSyncCenterScreen /> },
           { path: 'receipt/local/:uuid', element: <CollectorReceiptScreen /> },
           { path: 'receipt/:paymentId', element: <CollectorReceiptScreen /> },
-          { path: 'handovers', element: <CollectorHandoversScreen /> },
+          { path: 'handovers', element: <RequireRole roles={['collector']} to="/collector"><CollectorHandoversScreen /></RequireRole> },
           { path: 'account', element: <CollectorAccountScreen /> },
           { path: 'notifications', element: <NotificationsListPage /> },
         ],

@@ -16,9 +16,10 @@ const NOTE_MAX = 500;
 export default function HandoversScreen() {
   const { t } = useI18n();
   const toast = useToast();
-  const { data, loading, error, reload, acknowledge, dispute } = useHandovers();
+  const { data, loading, error, reload, acknowledge, dispute, withdrawDispute } = useHandovers();
   const [confirming, setConfirming] = useState(null); // handover being confirmed
   const [disputing, setDisputing] = useState(null);   // handover being disputed
+  const [withdrawing, setWithdrawing] = useState(null); // dispute being withdrawn
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
   const [dialogError, setDialogError] = useState('');
@@ -26,7 +27,7 @@ export default function HandoversScreen() {
   const pending = data?.pending || [];
   const history = data?.history || [];
 
-  const close = () => { setConfirming(null); setDisputing(null); setNote(''); setDialogError(''); };
+  const close = () => { setConfirming(null); setDisputing(null); setWithdrawing(null); setNote(''); setDialogError(''); };
   async function run(fn, successKey) {
     setBusy(true); setDialogError('');
     try {
@@ -70,9 +71,12 @@ export default function HandoversScreen() {
           )}
           {(h.shortage_usd > 0.004) && <div className="cm-banner cm-banner--warning" style={{ marginTop: 8 }}>{t('ho.app.shortage', undefined, { amt: fmtAmount(h.shortage_usd, 'USD') })}</div>}
           {h.ack_status === 'disputed' ? (
-            <div className="cm-banner cm-banner--info" role="status" style={{ marginTop: 8 }}>
-              <MessageSquareWarning size={16} aria-hidden="true" /> {t('ho.app.disputedWait')} {h.dispute_note ? `“${h.dispute_note}”` : ''}
-            </div>
+            <>
+              <div className="cm-banner cm-banner--info" role="status" style={{ marginTop: 8 }}>
+                <MessageSquareWarning size={16} aria-hidden="true" /> {t('ho.app.disputedWait')} {h.dispute_note ? `“${h.dispute_note}”` : ''}
+              </div>
+              <Button variant="secondary" style={{ width: '100%', minHeight: 48, marginTop: 10 }} disabled={!online} onClick={() => { setWithdrawing(h); setDialogError(''); }}>{t('ho.app.withdraw')}</Button>
+            </>
           ) : (
             <div style={{ display: 'flex', gap: 10, marginTop: 12 }}>
               <Button variant="secondary" style={{ flex: 1, minHeight: 48 }} disabled={!online} onClick={() => { setDisputing(h); setNote(''); setDialogError(''); }}>{t('ho.app.dispute')}</Button>
@@ -107,6 +111,15 @@ export default function HandoversScreen() {
           <p style={{ marginTop: 0 }}>{t('ho.app.confirmBody', undefined, { amt: fmtPair({ USD: confirming.totals.USD.counted, SLSH: confirming.totals.SLSH.counted }, fmtAmount(0, 'USD')), name: confirming.receiver_name || '—' })}</p>
           {dialogError && <div className="cm-banner cm-banner--warning" role="alert">{dialogError}</div>}
         </>)}
+      </Modal>
+
+      <Modal open={!!withdrawing} onClose={busy ? () => {} : close} title={t('ho.app.withdrawTitle')}
+        footer={<>
+          <Button variant="secondary" onClick={close} disabled={busy}>{t('common.cancel')}</Button>
+          <Button onClick={() => run(() => withdrawDispute(withdrawing), 'ho.app.withdrawn')} disabled={busy || !online}>{busy ? t('common.working') : t('ho.app.withdrawYes')}</Button>
+        </>}>
+        <p style={{ marginTop: 0 }}>{t('ho.app.withdrawBody')}</p>
+        {dialogError && <div className="cm-banner cm-banner--warning" role="alert">{dialogError}</div>}
       </Modal>
 
       <Modal open={!!disputing} onClose={busy ? () => {} : close} title={t('ho.app.disputeTitle')}

@@ -35,12 +35,13 @@ function summarise(t) {
 }
 
 // Money received by each collector in [from, to] (company-local days).
-async function collectedByCollector(ids, tz, from, to, client) {
+async function collectedByCollector(ids, routeIds, tz, from, to, client) {
   const rows = (await client.query(
     `${moneyReceived.GROUPED_SELECT('p')}, p.cashier_id AS collector_id
-     FROM payments p
-     WHERE p.cashier_id = ANY($2::int[]) AND p.created_at >= ${LOCAL_MIDNIGHT('$3')} AND p.created_at < ${LOCAL_MIDNIGHT('$4::date + 1')}
-     GROUP BY 1, 2, 3, 4, 5, 6, 10`, [tz, ids, from, to])).rows;
+     ${moneyReceived.PAYMENT_CUSTOMER_FROM('p')}
+     WHERE p.cashier_id = ANY($2::int[]) AND mr_c.route_id = ANY($5::int[])
+       AND p.created_at >= ${LOCAL_MIDNIGHT('$3')} AND p.created_at < ${LOCAL_MIDNIGHT('$4::date + 1')}
+     GROUP BY 1, 2, 3, 4, 5, 6, 10`, [tz, ids, from, to, routeIds])).rows;
   const by = new Map();
   for (const r of rows) {
     if (!by.has(r.collector_id)) by.set(r.collector_id, []);
@@ -68,9 +69,9 @@ async function buildMyCollectors(scope, { dateFrom = null, dateTo = null, receiv
             (SELECT string_agg(COALESCE(r.name, r.code), ', ' ORDER BY r.id) FROM routes r WHERE r.collector_user_id = u.id AND r.id = ANY($2::int[])) AS subzones
      FROM v2_users u WHERE u.id = ANY($1::int[]) ORDER BY u.full_name, u.username`, [ids, routeIds])).rows;
 
-  const todayTotals = await collectedByCollector(ids, tz, today, today, client);
-  const periodTotals = from === today && to === today ? todayTotals : await collectedByCollector(ids, tz, from, to, client);
-  const holdings = new Map((await listCollectorHoldings({ collectorUserIds: ids, client })).map((h) => [h.collector_id, h]));
+  const todayTotals = await collectedByCollector(ids, routeIds, tz, today, today, client);
+  const periodTotals = from === today && to === today ? todayTotals : await collectedByCollector(ids, routeIds, tz, from, to, client);
+  const holdings = new Map((await listCollectorHoldings({ collectorUserIds: ids, leaderUserId: receiverId, client })).map((h) => [h.collector_id, h]));
 
   const unapplied = (await client.query(
     `SELECT f.id, f.collector_user_id, f.customer_id, COALESCE(fc.business_name, fc.name) AS customer_name, fc.customer_number,
@@ -108,13 +109,13 @@ async function buildMyCollectors(scope, { dateFrom = null, dateTo = null, receiv
               cs.shortage_amount, cs.status, cs.reason, cs.created_at, cs.resolved_amount, cs.resolved_at,
               ROW_NUMBER() OVER (PARTITION BY cs.cashier_id ORDER BY cs.created_at DESC, cs.id DESC) AS rn
        FROM cashout_shortages cs JOIN cashouts co ON co.id = cs.cashout_id
-       WHERE cs.cashier_id = ANY($1::int[])) x
-     WHERE x.rn <= ${SHORTAGE_HISTORY} ORDER BY x.created_at DESC`, [ids])).rows;
+       WHERE cs.cashier_id = ANY($1::int[]) AND co.level = 1 AND co.receiver_user_id = $2) x
+     WHERE x.rn <= ${SHORTAGE_HISTORY} ORDER BY x.created_at DESC`, [ids, receiverId])).rows;
   const unpaidShort = new Map((await client.query(
     `SELECT cs.cashier_id AS collector_id, COALESCE(SUM(cs.shortage_amount), 0) AS total, COUNT(*)::int AS n
      FROM cashout_shortages cs JOIN cashouts co ON co.id = cs.cashout_id
-     WHERE cs.cashier_id = ANY($1::int[]) AND cs.status = 'unpaid' AND co.status IN ('pending', 'approved')
-     GROUP BY 1`, [ids])).rows.map((x) => [x.collector_id, x]));
+     WHERE cs.cashier_id = ANY($1::int[]) AND cs.status = 'unpaid' AND co.status IN ('pending', 'approved') AND co.level = 1 AND co.receiver_user_id = $2
+     GROUP BY 1`, [ids, receiverId])).rows.map((x) => [x.collector_id, x]));
 
   const handovers = new Map((await client.query(
     `SELECT cashier_id AS collector_id,

@@ -18,8 +18,8 @@
 // row lock (the same order as create / approve / void), so a double
 // acknowledgement, acknowledge-vs-void and acknowledge-vs-approve serialise
 // and the loser sees the new state (409).
-const { pool, logAudit } = require('../db');
-const { createStaffNotification, logNotificationFailure } = require('./staffNotifications');
+const { pool } = require('../db');
+const { createStaffNotification, logNotificationFailure, bilingual } = require('./staffNotifications');
 const { CURRENCY_EPS, hasOverlappingCashout, needsStatement } = require('./cashoutCalculations');
 const logger = require('./logger');
 
@@ -28,6 +28,15 @@ const NOTE_MAX = 500;
 const HISTORY_LIMIT = 20;
 
 const fail = (status, code, message) => ({ ok: false, status, error: { code, message } });
+
+// Audit row written on the SAME connection / transaction as the state change
+// it describes: the change and its audit commit or roll back together.
+async function auditTx(client, { actorId, actorUsername, action, entityId, before, after }) {
+  await client.query(
+    `INSERT INTO v2_audit_log (actor_id, actor_username, action, entity_type, entity_id, before_data, after_data)
+     VALUES ($1, $2, $3, 'cashout', $4, $5, $6)`,
+    [actorId, actorUsername, action, entityId, before ? JSON.stringify(before) : null, after ? JSON.stringify(after) : null]);
+}
 
 async function lockHandover(client, id, userId) {
   const peek = (await client.query('SELECT cashier_id, level FROM cashouts WHERE id = $1', [id])).rows[0];
@@ -75,6 +84,14 @@ async function listForCollector(userId, client = pool) {
   const pending = rows.filter((r) => r.status === 'pending').map(shapeForCollector);
   const history = rows.filter((r) => r.status !== 'pending').slice(0, HISTORY_LIMIT).map(shapeForCollector);
   return { pending, history };
+}
+
+// Exactly balanced: every currency's counted total equals its expected total
+// within that currency's rounding (CURRENCY_EPS) — shortage AND surplus.
+function isExactlyBalanced(row) {
+  const t = row.breakdown && row.breakdown.totals;
+  if (!t) return false;
+  return ['USD', 'SLSH'].every((cur) => Math.abs(Number((t[cur] && t[cur].diff) || 0)) <= CURRENCY_EPS[cur]);
 }
 
 // The totals the collector confirms must equal the stored counted totals.
@@ -128,11 +145,19 @@ async function acknowledge(user, id, body) {
     updated = (await client.query(
       `UPDATE cashouts SET ack_status = 'acknowledged', acknowledged_by = $2, acknowledged_at = NOW(), ack_detail = $3, updated_at = NOW()
        WHERE id = $1 RETURNING *`, [id, user.id, JSON.stringify(detail)])).rows[0];
-    // Auto-approval gate.
+    // Auto-approval gate. Level 1 is auto-approved ONLY when it is exactly
+    // balanced (within currency rounding) — the tolerance is never used here,
+    // so a cashier and a collector cannot farm it between themselves — and,
+    // when manual eDahab / ZAAD is included, an independent merchant
+    // statement exists (uploaded by neither the receiver, the preparer nor
+    // the collector).
     if (row.needs_admin) autoReason = 'needs_admin';
-    else if (row.variance_status !== 'balanced') autoReason = `variance_${row.variance_status || 'unknown'}`;
+    else if (!isExactlyBalanced(row)) autoReason = row.variance_status && row.variance_status !== 'balanced' ? `variance_${row.variance_status}` : 'variance_nonzero';
     else if (needsStatement(row)) {
-      const st = await client.query(`SELECT 1 FROM cashout_attachments WHERE cashout_id = $1 AND kind = 'statement' AND voided_at IS NULL LIMIT 1`, [id]);
+      const st = await client.query(
+        `SELECT 1 FROM cashout_attachments WHERE cashout_id = $1 AND kind = 'statement' AND voided_at IS NULL
+           AND uploaded_by IS NOT NULL AND uploaded_by <> ALL($2::int[]) LIMIT 1`,
+        [id, [row.receiver_user_id, row.created_by, row.head_of_cashiers_id, row.cashier_id].filter((x) => x != null)]);
       if (!st.rows.length) autoReason = 'statement_missing';
     }
     if (!autoReason && await hasOverlappingCashout(row.cashier_id, row.period_start, row.period_end, client, id)) autoReason = 'period_overlap';
@@ -141,6 +166,12 @@ async function acknowledge(user, id, body) {
         `UPDATE cashouts SET status = 'approved', approved_at = NOW(), approved_by = NULL, auto_approved = TRUE, rejection_reason = NULL, updated_at = NOW()
          WHERE id = $1 RETURNING *`, [id])).rows[0];
     }
+    await auditTx(client, { actorId: user.id, actorUsername: user.username, action: 'cashout.acknowledged', entityId: id,
+      before: { ack_status: row.ack_status, status: row.status }, after: { ack_status: 'acknowledged', totals: body.totals, cashout_number: row.cashout_number } });
+    if (updated.status === 'approved') {
+      await auditTx(client, { actorId: null, actorUsername: 'system', action: 'cashout.auto_approved_on_acknowledgement', entityId: id,
+        before: { status: 'pending' }, after: { status: 'approved', counted_by: row.head_of_cashiers_id, receiver_user_id: row.receiver_user_id, acknowledged_by: user.id, cashout_number: row.cashout_number } });
+    }
     await client.query('COMMIT');
   } catch (err) {
     await client.query('ROLLBACK').catch(() => {});
@@ -148,24 +179,21 @@ async function acknowledge(user, id, body) {
   } finally {
     client.release();
   }
-  const auditFail = (e) => logger.error('handover_audit_failed', { id, message: e && e.message });
-  await logAudit({ actorId: user.id, actorUsername: user.username, action: 'cashout.acknowledged', entityType: 'cashout', entityId: id,
-    before: { ack_status: row.ack_status, status: row.status }, after: { ack_status: 'acknowledged', totals: body.totals, cashout_number: row.cashout_number } }).catch(auditFail);
   const auto = updated.status === 'approved';
-  if (auto) {
-    await logAudit({ actorId: null, actorUsername: 'system', action: 'cashout.auto_approved_on_acknowledgement', entityType: 'cashout', entityId: id,
-      before: { status: 'pending' }, after: { status: 'approved', counted_by: row.head_of_cashiers_id, receiver_user_id: row.receiver_user_id, acknowledged_by: user.id, cashout_number: row.cashout_number } }).catch(auditFail);
-  }
   await notifyAll([row.receiver_user_id], {
     eventType: auto ? 'cashout.handover_approved' : 'cashout.handover_acknowledged', entityType: 'cashout', entityId: id,
-    title: auto ? `Handover ${row.cashout_number} confirmed and approved` : `Handover ${row.cashout_number} confirmed by ${user.username}`,
-    body: auto ? `${user.username} confirmed the counted amounts; the handover was approved automatically.` : `${user.username} confirmed the counted amounts. It now waits for approval (${autoReason}).`,
+    title: auto
+      ? bilingual(`Wareejinta ${row.cashout_number} waa la xaqiijiyay oo la ansixiyay`, `Handover ${row.cashout_number} confirmed and approved`)
+      : bilingual(`Wareejinta ${row.cashout_number}: ${user.username} ayaa xaqiijiyay`, `Handover ${row.cashout_number} confirmed by ${user.username}`),
+    body: auto
+      ? bilingual(`${user.username} ayaa xaqiijiyay lacagaha la tiriyay; wareejinta toos ayaa loo ansixiyay.`, `${user.username} confirmed the counted amounts; the handover was approved automatically.`)
+      : bilingual(`${user.username} ayaa xaqiijiyay lacagaha. Hadda waxay sugaysaa ansixin (${autoReason}).`, `${user.username} confirmed the counted amounts. It now waits for approval (${autoReason}).`),
   });
   if (!auto) {
     await notifyAll((await districtApprovers(row.zone_id)).filter((x) => x !== row.receiver_user_id), {
       eventType: 'cashout.handover_needs_approval', entityType: 'cashout', entityId: id,
-      title: `Handover ${row.cashout_number} needs approval`,
-      body: `The collector confirmed handover ${row.cashout_number}, but it cannot be approved automatically (${autoReason}).`,
+      title: bilingual(`Wareejinta ${row.cashout_number} waxay u baahan tahay ansixin`, `Handover ${row.cashout_number} needs approval`),
+      body: bilingual(`Ururiyaha ayaa xaqiijiyay wareejinta ${row.cashout_number}, laakiin toos looma ansixin karo (${autoReason}).`, `The collector confirmed handover ${row.cashout_number}, but it cannot be approved automatically (${autoReason}).`),
     });
   }
   return { ok: true, data: { ...shapeForCollector(updated), auto_approved: auto, pending_reason: auto ? null : autoReason } };
@@ -188,6 +216,8 @@ async function dispute(user, id, body) {
     }
     updated = (await client.query(
       `UPDATE cashouts SET ack_status = 'disputed', dispute_note = $2, disputed_at = NOW(), updated_at = NOW() WHERE id = $1 RETURNING *`, [id, note])).rows[0];
+    await auditTx(client, { actorId: user.id, actorUsername: user.username, action: 'cashout.disputed', entityId: id,
+      before: { ack_status: 'pending' }, after: { ack_status: 'disputed', reason: note, cashout_number: row.cashout_number } });
     await client.query('COMMIT');
   } catch (err) {
     await client.query('ROLLBACK').catch(() => {});
@@ -195,15 +225,44 @@ async function dispute(user, id, body) {
   } finally {
     client.release();
   }
-  await logAudit({ actorId: user.id, actorUsername: user.username, action: 'cashout.disputed', entityType: 'cashout', entityId: id,
-    before: { ack_status: 'pending' }, after: { ack_status: 'disputed', reason: note, cashout_number: row.cashout_number } })
-    .catch((e) => logger.error('handover_audit_failed', { id, message: e && e.message }));
   await notifyAll([row.receiver_user_id, ...(await districtApprovers(row.zone_id))], {
     eventType: 'cashout.handover_disputed', entityType: 'cashout', entityId: id,
-    title: `Handover ${row.cashout_number} disputed by ${user.username}`,
-    body: `The collector disputed the counted amounts: "${note.slice(0, 200)}". The district manager or an admin must resolve it (approve with a reason, reject or void).`,
+    title: bilingual(`Wareejinta ${row.cashout_number}: ${user.username} ayaa diiday`, `Handover ${row.cashout_number} disputed by ${user.username}`),
+    body: bilingual(`Ururiyaha ayaa diiday lacagaha la tiriyay: "${note.slice(0, 200)}". Maareeyaha degmada ama admin ayaa xallinaya.`, `The collector disputed the counted amounts: "${note.slice(0, 200)}". The district manager or an admin must resolve it (approve with a reason, reject or void).`),
   });
   return { ok: true, data: shapeForCollector(updated) };
 }
 
-module.exports = { listForCollector, acknowledge, dispute, shapeForCollector, NOTE_MIN, NOTE_MAX };
+// The collector takes his dispute back (he was mistaken): ack_status goes
+// back to 'pending' so he can confirm. Only while the handover is still
+// pending and disputed; the receiving cashier is told, audited atomically.
+async function withdrawDispute(user, id) {
+  const client = await pool.connect();
+  let row;
+  let updated;
+  try {
+    await client.query('BEGIN');
+    row = await lockHandover(client, id, user.id);
+    if (!row) { await client.query('ROLLBACK'); return fail(404, 'NOT_FOUND', 'Handover not found.'); }
+    if (row.status !== 'pending') { await client.query('ROLLBACK'); return fail(409, 'NOT_PENDING', `This handover is already ${row.status}.`); }
+    if (row.ack_status !== 'disputed') { await client.query('ROLLBACK'); return fail(409, 'NOT_DISPUTED', 'This handover is not disputed.'); }
+    updated = (await client.query(
+      `UPDATE cashouts SET ack_status = 'pending', dispute_note = NULL, disputed_at = NULL, updated_at = NOW() WHERE id = $1 RETURNING *`, [id])).rows[0];
+    await auditTx(client, { actorId: user.id, actorUsername: user.username, action: 'cashout.dispute_withdrawn', entityId: id,
+      before: { ack_status: 'disputed', dispute_note: row.dispute_note }, after: { ack_status: 'pending', cashout_number: row.cashout_number } });
+    await client.query('COMMIT');
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+  await notifyAll([row.receiver_user_id], {
+    eventType: 'cashout.handover_dispute_withdrawn', entityType: 'cashout', entityId: id,
+    title: bilingual(`Wareejinta ${row.cashout_number}: ${user.username} wuu ka noqday diidmada`, `Handover ${row.cashout_number}: ${user.username} withdrew the dispute`),
+    body: bilingual('Ururiyaha ayaa ka noqday diidmada; wuxuu hadda xaqiijin karaa.', 'The collector withdrew the dispute and can now confirm the counted amounts.'),
+  });
+  return { ok: true, data: shapeForCollector(updated) };
+}
+
+module.exports = { districtApprovers, listForCollector, acknowledge, dispute, withdrawDispute, shapeForCollector, NOTE_MIN, NOTE_MAX };

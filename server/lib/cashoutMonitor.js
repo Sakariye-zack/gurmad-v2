@@ -18,7 +18,7 @@
 // never spams. Disabled with CASHOUT_MONITOR=off (the test suite drives
 // checkOnce itself and unit-tests planCashoutAlerts).
 const { pool } = require('../db');
-const { createStaffNotification, logNotificationFailure } = require('./staffNotifications');
+const { createStaffNotification, logNotificationFailure, bilingual } = require('./staffNotifications');
 const { listUncoveredPayments, planCashoutAlerts, PENDING_OVERDUE_HOURS, listStaleFieldUnverified, listPendingAcknowledgements, ACK_PENDING_HOURS } = require('./cashoutCalculations');
 const FIELD_UNVERIFIED_HOURS = 24;
 const { getTimezone, localParts } = require('./autoBilling');
@@ -67,8 +67,8 @@ function payloadFor(alert) {
   if (alert.kind === 'handover_ack_overdue') {
     return {
       eventType: 'cashout.handover_ack_overdue', entityType: 'cashout', entityId: alert.ref_id,
-      title: `Handover ${alert.cashout_number}: ${alert.collector_name} has not confirmed for over ${ACK_PENDING_HOURS} h`,
-      body: `Collector ${alert.collector_name} has not confirmed or disputed handover ${alert.cashout_number} yet. Remind him to answer it in the collector app.`,
+      title: bilingual(`Wareejinta ${alert.cashout_number}: ${alert.collector_name} ma xaqiijin in ka badan ${ACK_PENDING_HOURS} saac`, `Handover ${alert.cashout_number}: ${alert.collector_name} has not confirmed for over ${ACK_PENDING_HOURS} h`),
+      body: bilingual(`Ururiye ${alert.collector_name} weli ma xaqiijin ama ma diidin wareejinta ${alert.cashout_number}. Xasuuso inuu ka jawaabo app-ka.`, `Collector ${alert.collector_name} has not confirmed or disputed handover ${alert.cashout_number} yet. Remind him to answer it in the collector app.`),
     };
   }
   if (alert.kind === 'pending_overdue') {

@@ -64,7 +64,12 @@ function logNotificationFailure(context, err) {
   logger.error('staff_notification_failed', { context, message: err.message });
 }
 
+// Bilingual staff text, the existing convention (see lib/backupMonitor.js):
+// "Somali / English" in one string, so every reader sees both.
+const bilingual = (so, en) => `${so} / ${en}`;
+
 module.exports = {
+  bilingual,
   resolveRecipientForEmployee,
   resolveDistinctCollectorRecipientsForBatch,
   createStaffNotification,
