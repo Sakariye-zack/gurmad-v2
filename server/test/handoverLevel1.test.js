@@ -329,8 +329,12 @@ test('level-1 electronic: manual eDahab/ZAAD confirmed here clears "unconfirmed"
   assert.equal(up.status, 201, JSON.stringify(up.body));
   const outsider = await mkCashier(w);
   assert.equal((await upload(`/cashouts/${co.id}/attachments`, outsider.token, { document_type: 'merchant_statement' })).status, 404, 'another cashier cannot touch it');
-  // the district manager approves it now (acknowledged -> no override reason needed, no signed form)
-  const ap = await api('PUT', `/cashouts/${co.id}/approve`, { token: w.tokens.gudoomiye, body: {} });
+  // Behaviour change (fix round P2-3): the independent statement was the last missing piece,
+  // so attaching it completes the acknowledged handover by itself (no approver needed).
+  assert.equal(up.body.data.cashout_completed, true);
+  const fin = await row(co.id);
+  assert.deepEqual([fin.status, fin.auto_approved, fin.ack_override_reason], ['approved', true, null]);
+});
   assert.equal(ap.status, 200, JSON.stringify(ap.body));
   const fin = await row(co.id);
   assert.deepEqual([fin.status, fin.auto_approved, fin.ack_override_reason], ['approved', false, null]);

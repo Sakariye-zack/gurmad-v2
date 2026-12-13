@@ -81,7 +81,33 @@ function stripDeposit(row) {
   const { deposits: _d, deposit_status: _s, deposit_required: _r, deposited: _p, deposit_exempt: _e, ...rest } = row;
   return rest;
 }
-const forCashier = (row) => (row && Number(row.level) === 2 ? stripDeposit(hideControls(row)) : hideControls(row));
+// Finance-internal data a cashier must never read on his own level-2
+// cashout: the second confirmation / override details, escalation and
+// variance hints, and every free-text reason except his own dispute.
+const L2_CASHIER_HIDDEN = ['second_confirm_note', 'dual_override_reason', 'dual_override_by', 'dual_override_by_name', 'dual_override_by_username',
+  'ack_override_reason', 'ack_override_by', 'ack_override_by_name', 'ack_override_by_username', 'second_confirmer_name', 'second_confirmer_username',
+  'needs_admin', 'variance_status', 'pending_reason', 'shortage_reason', 'rejection_reason', 'voided_reason', 'notes', 'shortage_record', 'debt'];
+// Attachment types that stay finance-internal (the cashier may still see
+// the documents about his own hand-over: signed form, receipts, evidence).
+const CASHIER_TIMELINE_ACTIONS = ['cashout.create', 'cashout.acknowledged', 'cashout.disputed', 'cashout.dispute_withdrawn', 'cashout.second_confirmed',
+  'cashout.completed_dual_control', 'cashout.approve', 'cashout.reject', 'cashout.void'];
+const CASHIER_HIDDEN_DOC_TYPES = ['merchant_statement', 'deposit_slip', 'approval_document', 'other'];
+function stripLevel2Internal(row) {
+  const out = { ...row };
+  for (const k of L2_CASHIER_HIDDEN) delete out[k];
+  if (Array.isArray(out.attachments)) out.attachments = out.attachments.filter((a) => !CASHIER_HIDDEN_DOC_TYPES.includes(a.document_type));
+  if (Array.isArray(out.timeline)) {
+    // Whitelist: only the milestones of his own hand-over. Deposit, statement,
+    // override and attachment rows are finance-internal. Own dispute text is
+    // the only note a cashier keeps.
+    out.timeline = out.timeline
+      .filter((t) => t.entity_type === 'cashout' && CASHIER_TIMELINE_ACTIONS.includes(t.action))
+      .map((t) => (t.action === 'cashout.disputed' ? t : { ...t, note: null }));
+  }
+  delete out.statement_required; delete out.statement_count;
+  return out;
+}
+const forCashier = (row) => (row && Number(row.level) === 2 ? stripLevel2Internal(stripDeposit(hideControls(row))) : hideControls(row));
 // A cashout may not cover time that has not happened yet (V2 body only —
 // the legacy body keeps its original rules). One minute of clock skew.
 const FUTURE_SKEW_MS = 60 * 1000;
@@ -1140,7 +1166,7 @@ router.post('/', authenticateToken, requireRole(...CREATE_ROLES, CASHIER), async
     let handedRows = [];
     if (level === 2) {
       const locked = await cashout2.lockHandedIn(client, cashierId, handedInIn.ids);
-      if (locked.error) { await client.query('ROLLBACK'); return res.status(400).json({ error: locked.error }); }
+      if (locked.error) { await client.query('ROLLBACK'); return res.status(locked.status || 400).json({ error: locked.error }); }
       handedRows = locked.rows;
       handedInSnap = cashout2.addHandedInToExpected(expectedLines, handedRows);
     }
@@ -1464,6 +1490,30 @@ router.post('/:id/dispute-level2', authenticateToken, requireRole(CASHIER), asyn
     res.status(500).json({ error: { message: 'Failed to dispute the cashout.', code: 'INTERNAL' } });
   }
 });
+// Admin-only: move an approved, not-yet-handed-on level-1 hand-over to another
+// active cashier (e.g. the receiver was deactivated). Reason mandatory, audited.
+router.put('/:id/reassign-receiver', authenticateToken, requireRole('admin'), async (req, res) => {
+  const id = parseStrictId(req.params.id);
+  if (id === null) return res.status(400).json({ error: { message: 'Invalid cashout id.', code: 'VALIDATION' } });
+  try {
+    const r = await cashout2.reassignReceiver(req.user, id, req.body || {});
+    sendResult(res, r, (d) => { const { covered_payment_ids: _p, covered_unapplied_ids: _u, ...row } = d; return row; });
+  } catch (err) {
+    console.error('reassign receiver failed:', err && err.message);
+    res.status(500).json({ error: { message: 'Failed to reassign the receiver.', code: 'INTERNAL' } });
+  }
+});
+router.post('/:id/withdraw-dispute-level2', authenticateToken, requireRole(CASHIER), async (req, res) => {
+  const id = parseStrictId(req.params.id);
+  if (id === null) return res.status(400).json({ error: { message: 'Invalid cashout id.', code: 'VALIDATION' } });
+  try {
+    const r = await cashout2.withdrawDispute(req.user, id);
+    sendResult(res, r, (d) => forCashier(shapeAfterChange({ row: d.row, auto_approved: false, pending_reason: null })));
+  } catch (err) {
+    console.error('level-2 withdraw dispute failed:', err && err.message);
+    res.status(500).json({ error: { message: 'Failed to withdraw the dispute.', code: 'INTERNAL' } });
+  }
+});
 router.post('/:id/second-confirm', authenticateToken, requireRole(...CREATE_ROLES), async (req, res) => {
   const id = parseStrictId(req.params.id);
   if (id === null) return res.status(400).json({ error: { message: 'Invalid cashout id.', code: 'VALIDATION' } });
@@ -1511,7 +1561,11 @@ router.put('/:id/approve', authenticateToken, requireRole(...APPROVE_ROLES, 'hea
     // the Head of Cashiers who reconciled it.
     if (cashout.created_by === req.user.id) {
       await client.query('ROLLBACK');
-      return res.status(403).json({ error: { message: 'You cannot approve a cashout you created yourself.', code: 'FORBIDDEN' } });
+      return res.status(403).json({ error: { message: 'You cannot approve a cashout you created yourself — a second admin or a gudoomiye must approve it.', code: 'FORBIDDEN' } });
+    }
+    if (cashout.second_confirmer_id != null && Number(cashout.second_confirmer_id) === Number(req.user.id)) {
+      await client.query('ROLLBACK');
+      return res.status(403).json({ error: { message: 'You gave the second finance confirmation of this cashout and cannot also approve it — a different admin or a gudoomiye must approve it.', code: 'FORBIDDEN' } });
     }
     if (cashout.cashier_id === req.user.id || cashout.head_of_cashiers_id === req.user.id || cashout.receiver_user_id === req.user.id) {
       await client.query('ROLLBACK');
@@ -1639,6 +1693,10 @@ router.put('/:id/reject', authenticateToken, requireRole(...APPROVE_ROLES), asyn
     if (cashout.created_by === req.user.id) {
       await client.query('ROLLBACK');
       return res.status(403).json({ error: { message: 'You cannot reject a cashout you created yourself.', code: 'FORBIDDEN' } });
+    }
+    if (cashout.second_confirmer_id != null && Number(cashout.second_confirmer_id) === Number(req.user.id)) {
+      await client.query('ROLLBACK');
+      return res.status(403).json({ error: { message: 'You gave the second finance confirmation of this cashout and cannot also reject it — a different admin or a gudoomiye must decide.', code: 'FORBIDDEN' } });
     }
     if (cashout.cashier_id === req.user.id || cashout.head_of_cashiers_id === req.user.id || cashout.receiver_user_id === req.user.id) {
       await client.query('ROLLBACK');
@@ -1781,7 +1839,14 @@ router.post('/:id/attachments', authenticateToken, requireRole(...VIEW_ROLES_WIT
     );
     const attachment = inserted.rows[0];
     await logAudit({ actorId: req.user.id, actorUsername: req.user.username, action: 'cashout.attachment_upload', entityType: 'cashout_attachment', entityId: attachment.id, before: null, after: { ...attachment, storage_path: '(redacted from audit log)' } });
-    res.status(201).json({ data: attachment });
+    // A statement may have been the last missing piece for an acknowledged
+    // (and, at level 2, second-confirmed) cashout — re-check it under its lock.
+    let completed = false;
+    if (documentType === 'merchant_statement') {
+      try { const r = await cashout2.completeAfterStatement(id, req.user); completed = !!(r && r.completed); }
+      catch (e) { console.error('post-statement completion check failed:', e && e.message); }
+    }
+    res.status(201).json({ data: { ...attachment, cashout_completed: completed } });
   } catch (err) {
     fs.unlink(req.file.path, () => {});
     res.status(500).json({ error: { message: 'Failed to upload attachment.', code: 'INTERNAL' } });
@@ -1802,6 +1867,10 @@ router.get('/:id/attachments/:attachmentId/file', authenticateToken, requireRole
     }
     const attRes = await pool.query('SELECT * FROM cashout_attachments WHERE id = $1 AND cashout_id = $2 AND voided_at IS NULL', [attachmentId, id]);
     if (attRes.rows.length === 0) return res.status(404).json({ error: { message: 'Attachment not found.', code: 'NOT_FOUND' } });
+    // Finance-internal documents of a level-2 cashout are invisible to the cashier.
+    if (isCashier(req.user) && Number(coRes.rows[0].level) === 2 && CASHIER_HIDDEN_DOC_TYPES.includes(attRes.rows[0].document_type)) {
+      return res.status(404).json({ error: { message: 'Attachment not found.', code: 'NOT_FOUND' } });
+    }
     const filePath = path.join(UPLOAD_DIR, attRes.rows[0].storage_path);
     if (!fs.existsSync(filePath)) return res.status(404).json({ error: { message: 'File no longer exists on disk.', code: 'NOT_FOUND' } });
     res.sendFile(filePath);

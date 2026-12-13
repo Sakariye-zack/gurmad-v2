@@ -5,7 +5,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('crypto');
-const { api, db, setupWorld, insertUser, tokenFor, confirmDual } = require('./helpers');
+const { api, db, setupWorld, insertUser, tokenFor, confirmDual, createInvoice } = require('./helpers');
 
 const BASE = process.env.TEST_BASE;
 const ALL_DAYS = ['sat', 'sun', 'mon', 'tue', 'wed', 'thu', 'fri'];
@@ -148,7 +148,8 @@ async function body2(w, token, cashier, { start = hourAgo(), end = soon(), cashA
   assert.equal(p.status, 200, JSON.stringify(p.body));
   const b = p.data.breakdown.currencies;
   return { zone_id: w.zoneA.id, cashier_id: cashier.id, period_start: start, period_end: end, shortage_reason: 'counted by finance',
-    cash_count: { USD: { mode: 'manual', total: b.USD.cash.expected + cashAdd, remark: 'counted' }, SLSH: { mode: 'manual', total: b.SLSH.cash.expected, remark: 'counted' } }, ...extra };
+    cash_count: { USD: { mode: 'manual', total: b.USD.cash.expected + cashAdd, remark: 'counted' }, SLSH: { mode: 'manual', total: b.SLSH.cash.expected, remark: 'counted' } },
+    handed_in_ids: ((p.data.handed_in && p.data.handed_in.items) || []).map((i) => i.id), ...extra };
 }
 async function level2(w, token, cashier, opts) {
   return api('POST', '/cashouts', { token, body: await body2(w, token, cashier, opts) });
@@ -349,13 +350,15 @@ test('void returns the handed-in handovers; two creations racing for the same it
     await body2(w, w.tokens.head, cashier, { start: iso(Date.now() - 3600e3), end: soon() }),
   ];
   const rs = await Promise.all([b1, b2].map((b) => api('POST', '/cashouts', { token: w.tokens.head, body: { ...b, shortage_reason: 'race' } })));
-  assert.deepEqual(rs.map((x) => x.status), [201, 201], JSON.stringify(rs.map((x) => x.body)));
-  const taken = rs.filter((x) => x.data.breakdown.handed_in.count === 1);
+  // Both named the same previewed handover: exactly one wins, the other is told it changed.
+  assert.deepEqual(rs.map((x) => x.status).sort(), [201, 409], JSON.stringify(rs.map((x) => x.body)));
+  assert.equal(rs.find((x) => x.status === 409).body.error.code, 'HANDED_IN_CHANGED');
+  const taken = rs.filter((x) => x.status === 201 && x.data.breakdown.handed_in.count === 1);
   assert.equal(taken.length, 1, 'only one live level 2 settles the handover');
   assert.equal((await row(h.id)).settled_in_cashout_id, taken[0].data.id);
   // an explicit id the cashier does not hold is refused
   const bad = await api('POST', '/cashouts', { token: w.tokens.head, body: { ...(await body2(w, w.tokens.head, cashier, { start: iso(Date.now() - 9000e3), end: iso(Date.now() - 7300e3) })), handed_in_ids: [h.id] } });
-  assert.equal(bad.status, 400); assert.equal(bad.body.error.code, 'HANDED_IN_UNAVAILABLE');
+  assert.equal(bad.status, 409); assert.equal(bad.body.error.code, 'HANDED_IN_CHANGED');
   // the DB refuses an inconsistent link
   await assert.rejects(db.query('UPDATE cashouts SET settled_in_cashout_id = $1 WHERE id = $2', [taken[0].data.id, taken[0].data.id]));
   const pend = await db.query(`SELECT id FROM cashouts WHERE level = 1 AND status = 'pending' LIMIT 1`);
@@ -450,4 +453,286 @@ test('monitor: overdue acknowledgement / second confirmation alert once per day'
   await checkOnce();
   assert.equal((await notes('cashout2.ack_overdue', co.id)).length, 1, 'deduped');
   assert.equal((await notes('cashout2.second_overdue', co.id)).length, before, 'deduped');
+});
+
+// ================= fix round (independent review of phase 3) =================
+
+const rnd = () => `${Date.now()}${Math.floor(Math.random() * 1e6)}`;
+async function pay(c, w, amount, method) {
+  const inv = await createInvoice(c.token, w.custA, amount + 1);
+  const ref = method === 'zaad' || method === 'edahab' ? { reference_code: `${method.toUpperCase()}${rnd()}` } : {};
+  const r = await api('POST', '/payments', { token: c.token, body: { invoice_id: inv.id, amount, currency: 'USD', method, ...ref } });
+  assert.equal(r.status, 201, JSON.stringify(r.body));
+  return r.data;
+}
+// Level-2 body over the cashier's OWN payments: cash counted = expected + addCash;
+// electronic payments ticked unless `untick`.
+async function ownBody(w, c, { addCash = 0, untick = false } = {}) {
+  const start = hourAgo(); const end = soon();
+  const p = (await prev2(w.tokens.head, c.id, start, end)).data;
+  const cc = counts(p, { addCash: { USD: addCash }, untick: untick ? (p.electronic || []).map((e) => e.id) : [] });
+  return { zone_id: w.zoneA.id, cashier_id: c.id, period_start: start, period_end: end, shortage_reason: 'counted by finance', handed_in_ids: [], ...cc };
+}
+async function mkAdmin(name) {
+  const u = `c2_${name}_${uniq()}`;
+  const id = await insertUser(u, 'admin', null);
+  return { id, username: u, token: await tokenFor(u) };
+}
+
+test('P1-1: offsetting cash surplus and an unconfirmed ZAAD shortfall never auto-completes; helper unit', async () => {
+  const { isExactlyBalanced } = require('../lib/handover');
+  const line = (diff) => ({ diff });
+  const b = (cashDiff, zaadDiff, totalDiff, gross = 0) => ({ variance_status: 'balanced', breakdown: { gross_shortage_usd: gross, totals: { USD: { diff: totalDiff }, SLSH: { diff: 0 } },
+    currencies: { USD: { cash: line(cashDiff), zaad: line(zaadDiff), edahab: line(0) }, SLSH: { cash: line(0), zaad: line(0), edahab: line(0) } } } });
+  assert.equal(isExactlyBalanced(b(0, 0, 0)), true);
+  assert.equal(isExactlyBalanced(b(3, -3, 0, 3)), false, 'per-line diffs must each be zero');
+  assert.equal(isExactlyBalanced({ ...b(0, 0, 0), variance_status: 'within_tolerance' }), false);
+  assert.equal(isExactlyBalanced(b(0, 0, 0, 1)), false, 'gross shortage must be zero');
+
+  const w = await setupWorld();
+  const c = await mkCashier(w);
+  await pay(c, w, 5, 'cash');
+  await pay(c, w, 3, 'zaad');
+  const r = await api('POST', '/cashouts', { token: w.tokens.head, body: await ownBody(w, c, { addCash: 3, untick: true }) });
+  assert.equal(r.status, 201, JSON.stringify(r.body));
+  assert.equal(num(r.data.breakdown.totals.USD.diff), 0, 'the per-currency total nets to zero');
+  assert.equal(num(r.data.breakdown.currencies.USD.zaad.diff), -3);
+  const co = await confirmDual(r.data.id);
+  assert.equal(co.status, 'pending', 'must wait for an approver');
+  assert.equal(co.auto_approved, false);
+});
+
+test('P1-1 (level 1): the same offsetting count is not auto-approved on acknowledgement', async () => {
+  const w = await setupWorld();
+  const cashier = await mkCashier(w);
+  const sz = await mkSubZone(w, { cashier });
+  await collect(w, sz, 5);
+  await collect(w, sz, 3, { method: 'zaad', cust: sz.custs[1] });
+  const start = hourAgo(); const end = soon();
+  const p = await preview(cashier.token, sz.col.uid, start, end);
+  const c = counts(p.data, { addCash: { USD: 3 }, untick: (p.data.electronic || []).map((e) => e.id) });
+  const h = await api('POST', '/cashouts', { token: cashier.token, body: body1(w, sz, start, end, { ...c, shortage_reason: 'zaad not on statement' }) });
+  assert.equal(h.status, 201, JSON.stringify(h.body));
+  const a = await ack(sz, h.data);
+  assert.equal(a.status, 200, JSON.stringify(a.body));
+  assert.equal((await row(h.data.id)).status, 'pending');
+});
+
+test('P1-2: a cashier reading his own level-2 cashout sees no finance-internal data', async () => {
+  const w = await setupWorld();
+  const cashier = await mkCashier(w);
+  await pay({ ...cashier, token: cashier.token }, w, 5, 'cash');
+  const co = (await api('POST', '/cashouts', { token: w.tokens.head, body: await ownBody(w, cashier) })).data;
+  assert.ok(co.id);
+  // finance-internal documents + texts
+  const stmt = await upload(`/cashouts/${co.id}/attachments`, w.tokens.admin, { document_type: 'merchant_statement' });
+  const slip = await upload(`/cashouts/${co.id}/attachments`, w.tokens.admin, { document_type: 'deposit_slip' });
+  const rec = await upload(`/cashouts/${co.id}/attachments`, w.tokens.admin, { document_type: 'receipt' });
+  for (const u of [stmt, slip, rec]) assert.equal(u.status, 201, JSON.stringify(u.body));
+  const adm2 = await mkAdmin('secret');
+  await db.query(`UPDATE cashouts SET second_confirm_note = 'internal-note-A', dual_override_reason = 'internal-override-B', dual_override_by = $2,
+                  ack_override_reason = 'internal-ack-C', ack_override_by = $2, needs_admin = TRUE, variance_status = 'shortage',
+                  shortage_reason = 'internal-short-D', second_confirmer_id = $2 WHERE id = $1`, [co.id, adm2.id]);
+  await dispute(cashier, co.id, 'x').catch(() => null);
+  const d = await api('GET', `/cashouts/${co.id}`, { token: cashier.token });
+  assert.equal(d.status, 200, JSON.stringify(d.body));
+  const text = JSON.stringify(d.body);
+  for (const secret of ['internal-note-A', 'internal-override-B', 'internal-ack-C', 'internal-short-D']) assert.ok(!text.includes(secret), `${secret} leaked`);
+  for (const k of ['second_confirm_note', 'dual_override_reason', 'dual_override_by', 'ack_override_reason', 'second_confirmer_name', 'needs_admin', 'variance_status', 'shortage_reason', 'tolerance_usd', 'admin_threshold_usd']) {
+    assert.equal(k in d.data, false, `${k} must not be sent to a cashier`);
+  }
+  const types = d.data.attachments.map((a) => a.document_type);
+  assert.deepEqual(types, ['receipt'], 'only the hand-over receipt stays visible');
+  assert.ok(d.data.timeline.every((t) => t.entity_type === 'cashout'), 'no deposit/attachment/shortage rows');
+  assert.equal(d.data.deposits, undefined);
+  // the file route: finance-internal types are 404 for the cashier, fine for finance
+  const ids = Object.fromEntries(d.data.attachments.map((a) => [a.document_type, a.id]));
+  const all = (await db.query('SELECT id, document_type FROM cashout_attachments WHERE cashout_id = $1', [co.id])).rows;
+  for (const a of all) {
+    const f = await fetch(`${BASE}/api/v2/cashouts/${co.id}/attachments/${a.id}/file`, { headers: { Authorization: 'Bearer ' + cashier.token } });
+    assert.equal(f.status, a.document_type === 'receipt' ? 200 : 404, a.document_type);
+    const fin = await fetch(`${BASE}/api/v2/cashouts/${co.id}/attachments/${a.id}/file`, { headers: { Authorization: 'Bearer ' + w.tokens.admin } });
+    assert.equal(fin.status, 200, 'finance still reads ' + a.document_type);
+  }
+  assert.ok(ids.receipt);
+  // list rows
+  const list = await api('GET', '/cashouts', { token: cashier.token });
+  const mine = list.data.find((x) => x.id === co.id);
+  assert.ok(mine);
+  for (const k of ['second_confirm_note', 'dual_override_reason', 'ack_override_reason', 'second_confirmer_name', 'needs_admin', 'variance_status']) assert.equal(k in mine, false, `list leaks ${k}`);
+  // acknowledge response is shaped the same way
+  await db.query('UPDATE cashouts SET dispute_note = NULL, ack_status = $2 WHERE id = $1', [co.id, 'pending']);
+  const a = await ack2(cashier, co);
+  assert.equal(a.status, 200, JSON.stringify(a.body));
+  for (const k of ['second_confirm_note', 'dual_override_reason', 'needs_admin', 'variance_status']) assert.equal(k in a.data, false, `ack response leaks ${k}`);
+});
+
+test('P1-2: the cashier keeps his own dispute text on the timeline', async () => {
+  const w = await setupWorld();
+  const cashier = await mkCashier(w);
+  await pay(cashier, w, 5, 'cash');
+  const co = (await api('POST', '/cashouts', { token: w.tokens.head, body: await ownBody(w, cashier) })).data;
+  const dp = await api('POST', `/cashouts/${co.id}/dispute-level2`, { token: cashier.token, body: { note: 'I handed over more cash than counted' } });
+  assert.equal(dp.status, 200, JSON.stringify(dp.body));
+  const d = await api('GET', `/cashouts/${co.id}`, { token: cashier.token });
+  const t = d.data.timeline.find((x) => x.action === 'cashout.disputed');
+  assert.ok(t && /more cash/.test(t.note));
+  assert.ok(d.data.timeline.filter((x) => x.action !== 'cashout.disputed').every((x) => x.note === null));
+});
+
+test('P1-3: handed_in_ids is required; a handover that appears after the preview stays unsettled and creates no shortage', async () => {
+  const w = await setupWorld();
+  const cashier = await mkCashier(w);
+  const h1 = await heldHandover(w, cashier, 6);
+  const noIds = await body2(w, w.tokens.head, cashier);
+  delete noIds.handed_in_ids;
+  const miss = await api('POST', '/cashouts', { token: w.tokens.head, body: noIds });
+  assert.equal(miss.status, 400); assert.equal(miss.body.error.code, 'HANDED_IN_REQUIRED');
+  assert.equal((await row(h1.id)).settled_in_cashout_id, null, 'nothing settled by the refused request');
+  // preview saw only h1; h2 is approved meanwhile
+  const b = await body2(w, w.tokens.head, cashier);
+  assert.deepEqual(b.handed_in_ids, [h1.id]);
+  const h2 = await heldHandover(w, cashier, 4);
+  const ok = await api('POST', '/cashouts', { token: w.tokens.head, body: b });
+  assert.equal(ok.status, 201, JSON.stringify(ok.body));
+  assert.equal(num(ok.data.expected_amount), 6, 'expected comes from the supplied subset only');
+  assert.equal(num(ok.data.shortage), 0, 'no phantom shortage');
+  assert.equal((await row(h1.id)).settled_in_cashout_id, ok.data.id);
+  assert.equal((await row(h2.id)).settled_in_cashout_id, null, 'the newer handover stays unsettled');
+  // a stale id is a 409 with the fresh held list
+  const stale = await api('POST', '/cashouts', { token: w.tokens.head, body: { ...(await body2(w, w.tokens.head, cashier, { start: iso(Date.now() - 9000e3), end: iso(Date.now() - 7300e3) })), handed_in_ids: [h1.id] } });
+  assert.equal(stale.status, 409); assert.equal(stale.body.error.code, 'HANDED_IN_CHANGED');
+  assert.deepEqual(stale.body.error.held.map((x) => x.id), [h2.id]);
+});
+
+test('P2-1: second confirmation requires the counted totals; a mismatch is TOTALS_MISMATCH', async () => {
+  const w = await setupWorld();
+  const cashier = await mkCashier(w);
+  await pay(cashier, w, 5, 'cash');
+  const co = (await api('POST', '/cashouts', { token: w.tokens.head, body: await ownBody(w, cashier) })).data;
+  const h2 = await mkHead('sc');
+  const none = await api('POST', `/cashouts/${co.id}/second-confirm`, { token: h2.token, body: {} });
+  assert.equal(none.status, 400, JSON.stringify(none.body));
+  const wrong = await api('POST', `/cashouts/${co.id}/second-confirm`, { token: h2.token, body: { totals: { USD: totalsOf(co).USD + 1, SLSH: 0 } } });
+  assert.equal(wrong.status, 409); assert.equal(wrong.body.error.code, 'TOTALS_MISMATCH');
+  assert.equal((await row(co.id)).second_confirmer_id, null);
+  const ok = await second(h2.token, co);
+  assert.equal(ok.status, 200, JSON.stringify(ok.body));
+});
+
+test('P2-2: the second confirmer can neither approve nor reject; the creating admin cannot self-approve', async () => {
+  const w = await setupWorld();
+  const cashier = await mkCashier(w);
+  await pay(cashier, w, 5, 'cash'); await pay(cashier, w, 3, 'zaad');
+  const adminCreator = await mkAdmin('creator');
+  const r = await api('POST', '/cashouts', { token: adminCreator.token, body: await ownBody(w, cashier, { addCash: 3, untick: true }) });
+  assert.equal(r.status, 201, JSON.stringify(r.body));
+  const co = r.data;
+  assert.equal((await ack2(cashier, co)).status, 200);
+  const adm2 = await mkAdmin('second');
+  assert.equal((await second(adm2.token, co)).status, 200);
+  assert.equal((await row(co.id)).status, 'pending');
+  const self = await api('PUT', `/cashouts/${co.id}/approve`, { token: adminCreator.token, body: {} });
+  assert.equal(self.status, 403); assert.match(self.body.error.message, /second admin or a gudoomiye/);
+  const ap = await api('PUT', `/cashouts/${co.id}/approve`, { token: adm2.token, body: {} });
+  assert.equal(ap.status, 403, JSON.stringify(ap.body));
+  const rj = await api('PUT', `/cashouts/${co.id}/reject`, { token: adm2.token, body: { reason: 'no' } });
+  assert.equal(rj.status, 403, JSON.stringify(rj.body));
+  const rj2 = await api('PUT', `/cashouts/${co.id}/reject`, { token: adminCreator.token, body: { reason: 'no' } });
+  assert.equal(rj2.status, 403);
+  // a third party (the gudoomiye of the zone) can decide
+  const ok = await api('PUT', `/cashouts/${co.id}/reject`, { token: w.tokens.gudoomiye, body: { reason: 'zaad missing from the statement' } });
+  assert.equal(ok.status, 200, JSON.stringify(ok.body));
+});
+
+test('P2-3: attaching the missing merchant statement completes a fully confirmed level 2 and a level 1', async () => {
+  const w = await setupWorld();
+  // level 2: own cash + zaad, counted exactly, both confirmations -> waits for the statement
+  const cashier = await mkCashier(w);
+  await pay(cashier, w, 5, 'cash'); await pay(cashier, w, 3, 'zaad');
+  const co = (await api('POST', '/cashouts', { token: w.tokens.head, body: await ownBody(w, cashier) })).data;
+  const done = await confirmDual(co.id);
+  assert.equal(done.status, 'pending', 'statement missing');
+  const up = await upload(`/cashouts/${co.id}/attachments`, w.tokens.admin, { document_type: 'merchant_statement' });
+  assert.equal(up.status, 201, JSON.stringify(up.body));
+  assert.equal(up.body.data.cashout_completed, true);
+  const after = await row(co.id);
+  assert.equal(after.status, 'approved'); assert.equal(after.auto_approved, true);
+  assert.equal((await audit('cashout.completed_dual_control', co.id)).length, 1);
+  // level 1: a collector's zaad, acknowledged, waiting for the statement
+  const c1 = await mkCashier(w);
+  const sz = await mkSubZone(w, { cashier: c1 });
+  await collect(w, sz, 4); await collect(w, sz, 3, { method: 'zaad', cust: sz.custs[1] });
+  const h = await handover(w, c1, sz);
+  assert.equal(h.r.status, 201, JSON.stringify(h.r.body));
+  assert.equal((await ack(sz, h.r.data)).status, 200);
+  assert.equal((await row(h.r.data.id)).status, 'pending', 'statement missing');
+  const up1 = await upload(`/cashouts/${h.r.data.id}/attachments`, w.tokens.admin, { document_type: 'merchant_statement' });
+  assert.equal(up1.status, 201, JSON.stringify(up1.body));
+  assert.equal((await row(h.r.data.id)).status, 'approved');
+});
+
+test('P2-5: an orphaned level-1 handover alerts admins once a day; admin reassigns the receiver (audited)', async () => {
+  const w = await setupWorld();
+  const { checkOnce } = require('../lib/cashoutMonitor');
+  const cashier = await mkCashier(w);
+  const h = await heldHandover(w, cashier, 5);
+  await db.query('UPDATE v2_users SET is_active = FALSE WHERE id = $1', [cashier.id]);
+  await checkOnce();
+  const n1 = await notes('cashout.handover_receiver_inactive', h.id);
+  assert.ok(n1.length >= 1);
+  await checkOnce();
+  assert.equal((await notes('cashout.handover_receiver_inactive', h.id)).length, n1.length, 'deduped');
+  const other = await mkCashier(w);
+  const url = `/cashouts/${h.id}/reassign-receiver`;
+  for (const t of ['head', 'gudoomiye', 'accountant']) assert.equal((await api('PUT', url, { token: w.tokens[t], body: { receiver_user_id: other.id, reason: 'cashier left the company' } })).status, 403);
+  assert.equal((await api('PUT', url, { token: w.tokens.admin, body: { receiver_user_id: other.id, reason: 'short' } })).status, 400);
+  const gone = await mkCashier(w);
+  await db.query('UPDATE v2_users SET is_active = FALSE WHERE id = $1', [gone.id]);
+  assert.equal((await api('PUT', url, { token: w.tokens.admin, body: { receiver_user_id: gone.id, reason: 'cashier left the company' } })).status, 400, 'inactive target');
+  assert.equal((await api('PUT', url, { token: w.tokens.admin, body: { receiver_user_id: w.ids.t_head, reason: 'cashier left the company' } })).status, 400, 'not a cashier');
+  const ok = await api('PUT', url, { token: w.tokens.admin, body: { receiver_user_id: other.id, reason: 'cashier left the company' } });
+  assert.equal(ok.status, 200, JSON.stringify(ok.body));
+  assert.equal((await row(h.id)).receiver_user_id, other.id);
+  assert.equal((await audit('cashout.receiver_reassigned', h.id)).length, 1);
+  assert.equal((await api('GET', '/cashouts/my-cash', { token: other.token })).data.count, 1);
+  // not reassignable once settled
+  const co = await level2(w, w.tokens.head, other);
+  assert.equal(co.status, 201, JSON.stringify(co.body));
+  assert.equal((await api('PUT', url, { token: w.tokens.admin, body: { receiver_user_id: cashier.id, reason: 'cashier left the company' } })).status, 409);
+});
+
+test('P2-7: integrity flags an approved-by-person row without approver and an auto-completed row without its statement', async () => {
+  const w = await setupWorld();
+  const { runIntegrityChecks } = require('../lib/moneyIntegrity');
+  const cashier = await mkCashier(w);
+  await pay(cashier, w, 5, 'cash'); await pay(cashier, w, 3, 'zaad');
+  const co = (await api('POST', '/cashouts', { token: w.tokens.head, body: await ownBody(w, cashier) })).data;
+  await confirmDual(co.id);
+  await upload(`/cashouts/${co.id}/attachments`, w.tokens.admin, { document_type: 'merchant_statement' });
+  const mine = (v) => v.filter((x) => x.check === 'level2_dual_control' && x.id === co.id);
+  assert.equal(mine((await runIntegrityChecks()).violations).length, 0);
+  await db.query(`UPDATE cashout_attachments SET voided_at = NOW() WHERE cashout_id = $1 AND kind = 'statement'`, [co.id]);
+  assert.ok(mine((await runIntegrityChecks()).violations).some((x) => x.data.reason === 'statement_missing'));
+  await db.query(`UPDATE cashouts SET auto_approved = FALSE, approved_by = NULL WHERE id = $1`, [co.id]);
+  assert.ok(mine((await runIntegrityChecks()).violations).some((x) => x.data.reason === 'approved_by_missing'));
+});
+
+test('withdraw dispute (level 2): only the subject cashier, only while disputed; audited', async () => {
+  const w = await setupWorld();
+  const cashier = await mkCashier(w);
+  const stranger = await mkCashier(w);
+  await pay(cashier, w, 5, 'cash');
+  const co = (await api('POST', '/cashouts', { token: w.tokens.head, body: await ownBody(w, cashier) })).data;
+  const url = `/cashouts/${co.id}/withdraw-dispute-level2`;
+  assert.equal((await api('POST', url, { token: cashier.token, body: {} })).body.error.code, 'NOT_DISPUTED');
+  assert.equal((await api('POST', `/cashouts/${co.id}/dispute-level2`, { token: cashier.token, body: { note: 'the count looks wrong to me' } })).status, 200);
+  assert.equal((await api('POST', url, { token: stranger.token, body: {} })).status, 404);
+  assert.equal((await api('POST', url, { token: w.tokens.head, body: {} })).status, 403);
+  const ok = await api('POST', url, { token: cashier.token, body: {} });
+  assert.equal(ok.status, 200, JSON.stringify(ok.body));
+  const r = await row(co.id);
+  assert.equal(r.ack_status, 'pending'); assert.equal(r.dispute_note, null);
+  assert.equal((await audit('cashout.dispute_withdrawn', co.id)).length, 1);
+  assert.equal((await ack2(cashier, co)).status, 200, 'he can confirm after withdrawing');
 });

@@ -11,7 +11,7 @@ import { useAuth } from '../../auth/AuthContext.jsx';
 import { apiClient } from '../../lib/apiClient.js';
 import {
   useCashout, useApproveCashout, useRejectCashout, useVoidCashout, useUploadAttachment, useResolveShortage, useVoidAttachment,
-  useCashoutTransactions, useCashoutMeta, useRecordDeposit, useChangeDeposit, useAcknowledgeLevel2, useDisputeLevel2, useSecondConfirm,
+  useCashoutTransactions, useCashoutMeta, useRecordDeposit, useChangeDeposit, useAcknowledgeLevel2, useDisputeLevel2, useSecondConfirm, useWithdrawDisputeLevel2,
 } from '../../hooks/useCashouts.js';
 import { useI18n } from '../../i18n/I18nContext.jsx';
 import { fmtDate, fmtDateTime } from './financeUtils.js';
@@ -41,6 +41,9 @@ export default function CashoutDetailPage() {
   const ackMut = useAcknowledgeLevel2(id);
   const disputeMut = useDisputeLevel2(id);
   const secondMut = useSecondConfirm(id);
+  const withdrawMut = useWithdrawDisputeLevel2(id);
+  const [typedUsd, setTypedUsd] = useState('');
+  const [typedSlsh, setTypedSlsh] = useState('');
   const [modal, setModal] = useState(null); // reject | void | upload | statement | preview | transactions | deposit | resolve | ackOverride | dualOverride | second | ack2 | dispute2
   const [reason, setReason] = useState('');
   const [dualReason, setDualReason] = useState('');
@@ -69,7 +72,7 @@ export default function CashoutDetailPage() {
     && !!user && ![cashout.created_by, cashout.head_of_cashiers_id, cashout.cashier_id].includes(user.id);
   const ackMissing = (level1 || dual) && cashout.ack_status !== 'acknowledged';
   const v = varianceOf(cashout);
-  const open = (m) => { setReason(''); setDualReason(''); setModal(m); };
+  const open = (m) => { setReason(''); setDualReason(''); setTypedUsd(''); setTypedSlsh(''); setModal(m); };
   const countedTotals = { USD: Number(cashout.breakdown?.totals?.USD?.actual || 0), SLSH: Number(cashout.breakdown?.totals?.SLSH?.actual || 0) };
 
   // Why the approve button would be refused — shown before the user tries.
@@ -129,8 +132,12 @@ export default function CashoutDetailPage() {
     } catch (err) { toast.error(err.message || t('common.somethingWrong')); }
   }
   async function handleSecondConfirm() {
+    // The confirmer states the amounts he verified; the server compares them
+    // with the counted totals (409 TOTALS_MISMATCH when they differ).
+    const usd = Number(typedUsd); const slsh = Number(typedSlsh);
+    if (typedUsd === '' || typedSlsh === '' || !(usd >= 0) || !(slsh >= 0)) { toast.error(t('ho2.second.typeBoth')); return; }
     try {
-      const r = await secondMut.mutateAsync({ totals: countedTotals, note: reason.trim() });
+      const r = await secondMut.mutateAsync({ totals: { USD: usd, SLSH: slsh }, note: reason.trim() });
       toast.success(r?.data?.auto_approved ? t('ho2.second.doneAuto') : t('ho2.second.done')); setModal(null);
     } catch (err) { toast.error(err.message || t('common.somethingWrong')); }
   }
@@ -232,6 +239,16 @@ export default function CashoutDetailPage() {
             <div className="btns">
               <Button icon={CheckCircle2} onClick={() => open('ack2')}>{t('ho2.cashier.confirm')}</Button>
               <Button variant="danger" icon={XCircle} onClick={() => open('dispute2')}>{t('ho2.cashier.dispute')}</Button>
+            </div>
+          </div>
+        )}
+        {isSubjectCashier && cashout.status === 'pending' && cashout.ack_status === 'disputed' && (
+          <div className="co-actgroup">
+            <span>{t('ho2.cashier.disputedWaiting')}</span>
+            <div className="btns">
+              <Button variant="secondary" icon={XCircle} isLoading={withdrawMut.isPending} onClick={async () => {
+                try { await withdrawMut.mutateAsync(); toast.success(t('ho2.cashier.withdrawn')); } catch (err) { toast.error(err.message || t('common.somethingWrong')); }
+              }}>{t('ho2.cashier.withdraw')}</Button>
             </div>
           </div>
         )}
@@ -347,7 +364,15 @@ export default function CashoutDetailPage() {
       <ConfirmDialog open={modal === 'second'} onClose={() => setModal(null)} onConfirm={handleSecondConfirm} title={t('ho2.second.title')}
         confirmLabel={t('ho2.second.yes')} isLoading={secondMut.isPending}
         message={<div>
-          <p style={{ margin: '0 0 8px' }}>{t('ho2.second.body', undefined, { amt: fmtPair(countedTotals, fmtMoney(0, 'USD')), name: cashout.cashier_name || `#${cashout.cashier_id}` })}</p>
+          <p style={{ margin: '0 0 8px' }}>{t('ho2.second.body', undefined, { name: cashout.cashier_name || `#${cashout.cashier_id}` })}</p>
+          <div style={{ display: 'flex', gap: '8px', marginBottom: '8px' }}>
+            <label htmlFor="ho2-second-usd" className="co-note" style={{ flex: 1, fontWeight: 700 }}>{t('ho2.second.usd')}
+              <input id="ho2-second-usd" className="co-input" type="number" inputMode="decimal" min="0" step="0.01" value={typedUsd} onChange={(e) => setTypedUsd(e.target.value)} style={{ width: '100%', boxSizing: 'border-box' }} />
+            </label>
+            <label htmlFor="ho2-second-slsh" className="co-note" style={{ flex: 1, fontWeight: 700 }}>{t('ho2.second.slsh')}
+              <input id="ho2-second-slsh" className="co-input" type="number" inputMode="decimal" min="0" step="1" value={typedSlsh} onChange={(e) => setTypedSlsh(e.target.value)} style={{ width: '100%', boxSizing: 'border-box' }} />
+            </label>
+          </div>
           <label htmlFor="ho2-second-note" className="co-note" style={{ fontWeight: 700 }}>{t('ho2.second.note')}</label>
           <textarea id="ho2-second-note" className="co-input" rows={2} maxLength={500} value={reason} onChange={(e) => setReason(e.target.value)} style={{ width: '100%', boxSizing: 'border-box' }} />
         </div>} />

@@ -32,7 +32,7 @@
 const { pool } = require('../db');
 const { createStaffNotification, logNotificationFailure, bilingual } = require('./staffNotifications');
 const { hasOverlappingCashout, needsStatement, listUncoveredPayments, CURRENCIES, METHODS, ELECTRONIC_METHODS } = require('./cashoutCalculations');
-const { isExactlyBalanced, totalsMatch, auditTx, NOTE_MIN, NOTE_MAX } = require('./handover');
+const { isExactlyBalanced, totalsMatch, auditTx, completeIfReadyLevel1, NOTE_MIN, NOTE_MAX } = require('./handover');
 
 const fail = (status, code, message) => ({ ok: false, status, error: { code, message } });
 const r2 = (x) => Number(Number(x).toFixed(2));
@@ -122,14 +122,23 @@ function annotateHandedIn(breakdown, snap) {
 // this cashier, else { error }. No list = everything he holds.
 async function lockHandedIn(client, cashierId, requestedIds) {
   const held = await listHeldLevel1(cashierId, client, { forUpdate: true });
-  if (requestedIds === null || requestedIds === undefined) return { rows: held };
+  const fresh = () => held.map((h) => ({ id: h.id, cashout_number: h.cashout_number, collector_name: h.collector_name, usd_total: Number((h.breakdown && h.breakdown.totals && h.breakdown.totals.USD && h.breakdown.totals.USD.actual) || 0) }));
+  // The creator must name exactly the hand-overs the form previewed — an
+  // implicit "everything" would let a handover approved in between create a
+  // phantom shortage against the cashier.
+  if (requestedIds === null || requestedIds === undefined) {
+    if (held.length) return { status: 400, error: { code: 'HANDED_IN_REQUIRED', message: 'This cashier holds approved collector hand-overs — send handed_in_ids (the ones previewed).', held: fresh() } };
+    return { rows: [] };
+  }
   const byId = new Map(held.map((h) => [h.id, h]));
   const rows = [];
   for (const id of requestedIds) {
     const h = byId.get(id);
-    if (!h) return { error: { code: 'HANDED_IN_UNAVAILABLE', message: `Handover ${id} is not an approved, unsettled handover received by this cashier.` } };
+    if (!h) return { status: 409, error: { code: 'HANDED_IN_CHANGED', message: `Handover ${id} is no longer an approved, unsettled handover of this cashier — reload the preview.`, held: fresh() } };
     rows.push(h);
   }
+  // Items that appeared meanwhile are simply left unsettled: expected is
+  // computed from the supplied subset only.
   return { rows };
 }
 
@@ -343,6 +352,34 @@ async function dispute(user, id, body) {
   return { ok: true, data: { row: updated } };
 }
 
+async function withdrawDispute(user, id) {
+  const client = await pool.connect();
+  let row; let updated;
+  try {
+    await client.query('BEGIN');
+    row = await lockAsSubject(client, id, user.id);
+    if (!row) { await client.query('ROLLBACK'); return fail(404, 'NOT_FOUND', 'Cashout not found.'); }
+    if (row.status !== 'pending') { await client.query('ROLLBACK'); return fail(409, 'NOT_PENDING', `This cashout is already ${row.status}.`); }
+    if (row.ack_status !== 'disputed') { await client.query('ROLLBACK'); return fail(409, 'NOT_DISPUTED', 'This cashout is not disputed.'); }
+    updated = (await client.query(
+      `UPDATE cashouts SET ack_status = 'pending', dispute_note = NULL, disputed_at = NULL, updated_at = NOW() WHERE id = $1 RETURNING *`, [id])).rows[0];
+    await auditTx(client, { actorId: user.id, actorUsername: user.username, action: 'cashout.dispute_withdrawn', entityId: id,
+      before: { ack_status: 'disputed', dispute_note: row.dispute_note }, after: { ack_status: 'pending', cashout_number: row.cashout_number, level: 2 } });
+    await client.query('COMMIT');
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+  await notifyAll([row.created_by, row.second_confirmer_id, ...(await activeAdmins())], {
+    eventType: 'cashout2.dispute_withdrawn', entityType: 'cashout', entityId: id,
+    title: bilingual(`Cashout ${row.cashout_number}: ${user.username} wuu ka noqday diidmada`, `Cashout ${row.cashout_number}: ${user.username} withdrew the dispute`),
+    body: bilingual('Qaybiyuhu wuu ka noqday diidmada; wuxuu hadda xaqiijin karaa.', 'The cashier withdrew the dispute and can now confirm the counted amounts.'),
+  });
+  return { ok: true, data: { row: updated } };
+}
+
 // ---- the second finance officer ----
 
 async function secondConfirm(user, id, body) {
@@ -361,11 +398,11 @@ async function secondConfirm(user, id, body) {
     }
     if (row.second_confirmer_id) { await client.query('ROLLBACK'); return fail(409, 'ALREADY_SECOND_CONFIRMED', 'The second finance confirmation was already given.'); }
     if (row.ack_status === 'disputed') { await client.query('ROLLBACK'); return fail(409, 'DISPUTED', 'The cashier disputed this cashout — an admin must resolve it first.'); }
-    if (body && body.totals !== undefined) {
-      const m = totalsMatch(body, row);
-      if (m.error) { await client.query('ROLLBACK'); return fail(400, 'VALIDATION', m.error); }
-      if (m.mismatch) { await client.query('ROLLBACK'); return fail(409, 'AMOUNTS_CHANGED', 'The amounts you confirmed are not the counted amounts — refresh and check again.'); }
-    }
+    // The confirmer must state the counted totals himself — a blind click
+    // is not a confirmation.
+    const m = totalsMatch(body, row);
+    if (m.error) { await client.query('ROLLBACK'); return fail(400, 'VALIDATION', m.error); }
+    if (m.mismatch) { await client.query('ROLLBACK'); return fail(409, 'TOTALS_MISMATCH', 'The amounts you confirmed are not the counted amounts — refresh and check again.'); }
     const confirmed = (await client.query(
       `UPDATE cashouts SET second_confirmer_id = $2, second_confirmed_at = NOW(), second_confirm_note = $3, updated_at = NOW() WHERE id = $1 RETURNING *`,
       [id, user.id, note || null])).rows[0];
@@ -386,6 +423,98 @@ async function secondConfirm(user, id, body) {
   });
   await afterCompletion(result.row, result.completed, result.blocker, user);
   return { ok: true, data: { row: result.row, auto_approved: result.completed, pending_reason: result.blocker } };
+}
+
+// A merchant statement was just attached: re-check the cashout under its
+// lock (level 1 and dual-control level 2) and complete it when the statement
+// was the last missing piece. Legacy level-2 rows are untouched.
+async function completeAfterStatement(cashoutId, actor) {
+  const client = await pool.connect();
+  let result = null; let row = null;
+  try {
+    await client.query('BEGIN');
+    const peek = (await client.query('SELECT cashier_id, level, dual_control FROM cashouts WHERE id = $1', [cashoutId])).rows[0];
+    if (!peek || (Number(peek.level) === 2 && !peek.dual_control)) { await client.query('ROLLBACK'); return null; }
+    await client.query('SELECT pg_advisory_xact_lock($1)', [peek.cashier_id]);
+    row = (await client.query('SELECT * FROM cashouts WHERE id = $1 FOR UPDATE', [cashoutId])).rows[0];
+    if (!row || row.status !== 'pending') { await client.query('ROLLBACK'); return null; }
+    if (Number(row.level) === 1) {
+      const r1 = await completeIfReadyLevel1(client, row);
+      result = { row: r1.row, completed: r1.completed, blocker: null };
+    } else {
+      result = await completeIfReady(client, row);
+    }
+    await client.query('COMMIT');
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+  if (result && result.completed) {
+    if (Number(row.level) === 2) await afterCompletion(result.row, true, null, actor);
+    else await notifyAll([row.receiver_user_id, row.created_by].filter((x) => x !== actor.id), {
+      eventType: 'cashout.handover_approved', entityType: 'cashout', entityId: row.id,
+      title: bilingual(`Wareejinta ${row.cashout_number} waa la ansixiyay`, `Handover ${row.cashout_number} approved`),
+      body: bilingual('Bayaanka ayaa la lifaaqay; wareejinta toos ayaa loo ansixiyay.', 'The merchant statement was attached; the handover was approved automatically.'),
+    });
+  }
+  return result;
+}
+
+// Approved, unsettled level-1 hand-overs whose receiving cashier is inactive
+// (or gone): nobody can hand that cash on until an admin reassigns it.
+async function listOrphanedLevel1(client = pool) {
+  const r = await client.query(
+    `SELECT co.id, co.cashout_number, COALESCE(u.full_name, u.username, 'unknown') AS receiver_name
+     FROM cashouts co LEFT JOIN v2_users u ON u.id = co.receiver_user_id
+     WHERE co.level = 1 AND co.status = 'approved' AND co.settled_in_cashout_id IS NULL
+       AND (u.id IS NULL OR u.is_active = FALSE) ORDER BY co.id`);
+  return r.rows;
+}
+
+// Admin-only: hands an approved, unsettled level-1 hand-over to another
+// active cashier of the same scope. Audited with the mandatory reason.
+async function reassignReceiver(user, id, body) {
+  const why = typeof body?.reason === 'string' ? body.reason.trim() : '';
+  if (why.length < OVERRIDE_MIN || why.length > 1000) return fail(400, 'VALIDATION', `reason of ${OVERRIDE_MIN}-1000 characters is required.`);
+  const toRaw = body && body.receiver_user_id;
+  const toId = typeof toRaw === 'number' || (typeof toRaw === 'string' && /^\d+$/.test(toRaw)) ? Number(toRaw) : NaN;
+  if (!Number.isInteger(toId) || toId <= 0 || toId > 2147483647) return fail(400, 'VALIDATION', 'receiver_user_id must be a user id.');
+  const client = await pool.connect();
+  let row; let updated;
+  try {
+    await client.query('BEGIN');
+    const peek = (await client.query('SELECT cashier_id, level, receiver_user_id FROM cashouts WHERE id = $1', [id])).rows[0];
+    if (!peek || Number(peek.level) !== 1) { await client.query('ROLLBACK'); return fail(404, 'NOT_FOUND', 'Handover not found.'); }
+    // Both cashiers' locks, lowest id first, so a racing level-2 creation for
+    // either side serialises with the move.
+    const lockIds = [...new Set([Number(peek.receiver_user_id), toId])].sort((a, b) => a - b);
+    for (const lid of lockIds) await client.query('SELECT pg_advisory_xact_lock($1)', [lid]);
+    row = (await client.query('SELECT * FROM cashouts WHERE id = $1 FOR UPDATE', [id])).rows[0];
+    if (!row || Number(row.level) !== 1) { await client.query('ROLLBACK'); return fail(404, 'NOT_FOUND', 'Handover not found.'); }
+    if (row.status !== 'approved' || row.settled_in_cashout_id != null) { await client.query('ROLLBACK'); return fail(409, 'NOT_REASSIGNABLE', 'Only an approved hand-over that has not been handed on yet can be reassigned.'); }
+    if (Number(row.receiver_user_id) === toId) { await client.query('ROLLBACK'); return fail(409, 'SAME_RECEIVER', 'That cashier already is the receiver.'); }
+    const target = (await client.query(`SELECT id, role, is_active, zone, username FROM v2_users WHERE id = $1`, [toId])).rows[0];
+    if (!target || target.role !== 'cashier' || !target.is_active) { await client.query('ROLLBACK'); return fail(400, 'INVALID_RECEIVER', 'receiver_user_id must be an active cashier.'); }
+    const zone = (await client.query('SELECT name FROM zones WHERE id = $1', [row.zone_id])).rows[0];
+    if (!zone || target.zone !== zone.name) { await client.query('ROLLBACK'); return fail(400, 'OUT_OF_SCOPE', "The new receiver must be a cashier of the hand-over's own district."); }
+    updated = (await client.query('UPDATE cashouts SET receiver_user_id = $2, updated_at = NOW() WHERE id = $1 RETURNING *', [id, toId])).rows[0];
+    await auditTx(client, { actorId: user.id, actorUsername: user.username, action: 'cashout.receiver_reassigned', entityId: id,
+      before: { receiver_user_id: row.receiver_user_id }, after: { receiver_user_id: toId, reason: why, cashout_number: row.cashout_number } });
+    await client.query('COMMIT');
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+  await notifyAll([toId], {
+    eventType: 'cashout.receiver_reassigned', entityType: 'cashout', entityId: id,
+    title: bilingual(`Wareejinta ${row.cashout_number} adiga ayaa laguu magacaabay`, `Handover ${row.cashout_number} was reassigned to you`),
+    body: bilingual('Lacagtan waxaad hadda u wareejin kartaa Maaliyadda.', 'You now hold this cash and can hand it over to Finance.'),
+  });
+  return { ok: true, data: updated };
 }
 
 // ---- approval path (called from PUT /:id/approve under its lock) ----
@@ -510,5 +639,5 @@ async function listPendingLevel2({ hours = 24, client = pool } = {}) {
 module.exports = {
   listHeldLevel1, addHandedInToExpected, annotateHandedIn, lockHandedIn, settleHandedIn, releaseHandedIn, handedInTrace,
   acknowledge, dispute, secondConfirm, checkApproval, recordApprovalOverrides, notifyDualOverride, notifyDecision, notifyCreated,
-  completeIfReady, completionBlocker, cashHeld, cashiersHolding, level2Summary, listPendingLevel2, financeOfficers, activeAdmins, level1Lines, OVERRIDE_MIN,
+  listOrphanedLevel1, reassignReceiver, withdrawDispute, completeAfterStatement, completeIfReady, completionBlocker, cashHeld, cashiersHolding, level2Summary, listPendingLevel2, financeOfficers, activeAdmins, level1Lines, OVERRIDE_MIN,
 };

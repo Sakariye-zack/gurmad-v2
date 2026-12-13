@@ -7,7 +7,7 @@
 //        the void locks the cashout row.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { api, db, setupWorld, createInvoice, insertUser, tokenFor, confirmDual, approveL2 } = require('./helpers');
+const { api, db, setupWorld, createInvoice, insertUser, tokenFor, confirmDual, approveL2, approveL2Strict } = require('./helpers');
 
 const BASE = process.env.TEST_BASE;
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');

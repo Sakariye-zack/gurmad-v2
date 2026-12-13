@@ -6,7 +6,7 @@
 // own cashier account so periods and payments never collide.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { api, db, setupWorld, createInvoice, insertUser, tokenFor, confirmDual, approveL2 } = require('./helpers');
+const { api, db, setupWorld, createInvoice, insertUser, tokenFor, confirmDual, approveL2, approveL2Strict } = require('./helpers');
 const calc = require('../lib/cashoutCalculations');
 
 const num = (x) => Number(x);

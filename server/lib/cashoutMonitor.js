@@ -25,7 +25,7 @@
 // checkOnce itself and unit-tests planCashoutAlerts).
 const { pool } = require('../db');
 const { createStaffNotification, logNotificationFailure, bilingual } = require('./staffNotifications');
-const { listPendingLevel2, financeOfficers } = require('./cashout2');
+const { listPendingLevel2, financeOfficers, activeAdmins, listOrphanedLevel1 } = require('./cashout2');
 const { listUncoveredPayments, planCashoutAlerts, PENDING_OVERDUE_HOURS, listStaleFieldUnverified, listPendingAcknowledgements, ACK_PENDING_HOURS } = require('./cashoutCalculations');
 const FIELD_UNVERIFIED_HOURS = 24;
 const { getTimezone, localParts } = require('./autoBilling');
@@ -92,6 +92,13 @@ function payloadFor(alert) {
       body: bilingual(`Cashout ${alert.cashout_number} wuxuu sugayaa xaqiijinta labaad ee maaliyadda in ka badan 24 saac.`, `Cashout ${alert.cashout_number} has awaited the second finance confirmation for over 24 hours.`),
     };
   }
+  if (alert.kind === 'handover_receiver_inactive') {
+    return {
+      eventType: 'cashout.handover_receiver_inactive', entityType: 'cashout', entityId: alert.ref_id,
+      title: bilingual(`Wareejinta ${alert.cashout_number}: cashier-kii qaatay ma shaqeeyo`, `Handover ${alert.cashout_number}: the receiving cashier is inactive`),
+      body: bilingual(`Wareejinta ${alert.cashout_number} waa la ansixiyay laakiin cashier-kii qaatay (${alert.receiver_name}) waa naafo; lacagtu ma gaari karto Maaliyadda. Dib u magacaw qaataha.`, `Handover ${alert.cashout_number} is approved but its receiving cashier (${alert.receiver_name}) is inactive, so the cash cannot reach Finance. Reassign the receiver.`),
+    };
+  }
   if (alert.kind === 'pending_overdue') {
     return {
       eventType: 'cashout.pending_overdue', entityType: 'cashout', entityId: alert.ref_id,
@@ -143,6 +150,12 @@ async function checkOnce(now = new Date()) {
       if (!sentKeys.has(key)) plan.push({ key, kind: 'cashout2_second_overdue', ref_id: c.id, cashout_number: c.cashout_number, cashier_id: c.cashier_id, creator_id: c.created_by });
     }
   }
+  // Approved, unsettled level-1 cash whose receiving cashier is no longer active
+  // can never be handed on — admins must reassign the receiver.
+  for (const o of await listOrphanedLevel1()) {
+    const key = `handover_receiver_inactive:${o.id}:${today}`;
+    if (!sentKeys.has(key)) plan.push({ key, kind: 'handover_receiver_inactive', ref_id: o.id, cashout_number: o.cashout_number, receiver_name: o.receiver_name });
+  }
   const to = await recipients();
   let sent = 0;
   for (const alert of plan) {
@@ -155,6 +168,8 @@ async function checkOnce(now = new Date()) {
     let targets = ackTo || [...new Set([...to, ...extra])];
     if (alert.kind === 'cashout2_ack_overdue') {
       targets = (await pool.query('SELECT id FROM v2_users WHERE id = $1 AND is_active = TRUE', [alert.cashier_id])).rows.map((x) => x.id);
+    } else if (alert.kind === 'handover_receiver_inactive') {
+      targets = await activeAdmins();
     } else if (alert.kind === 'cashout2_second_overdue') {
       targets = await financeOfficers([alert.creator_id, alert.cashier_id]);
     }

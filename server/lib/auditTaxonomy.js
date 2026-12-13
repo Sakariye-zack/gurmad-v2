@@ -115,6 +115,8 @@ const TAXONOMY = {
   'cashout.statement_void_override': { category: 'Financial', severity: 'WARNING' },
   // Collector money chain, phase 2 — level-1 collector handovers.
   'cashout.acknowledged':        { category: 'Financial', severity: 'INFO' },
+  'cashout.dispute_withdrawn':   { category: 'Financial', severity: 'INFO' },
+  'cashout.receiver_reassigned': { category: 'Financial', severity: 'WARNING' },
   'cashout.disputed':            { category: 'Financial', severity: 'WARNING' },
   'cashout.auto_approved_on_acknowledgement': { category: 'Financial', severity: 'INFO' },
   'cashout.ack_override':        { category: 'Financial', severity: 'WARNING' },

@@ -133,6 +133,10 @@ export function useDisputeLevel2(id) {
   const qc = useQueryClient();
   return useMutation({ mutationFn: (note) => apiClient.post(`/v2/cashouts/${id}/dispute-level2`, { note }), onSuccess: () => invalidateCashout(qc, id) });
 }
+export function useWithdrawDisputeLevel2(id) {
+  const qc = useQueryClient();
+  return useMutation({ mutationFn: () => apiClient.post(`/v2/cashouts/${id}/withdraw-dispute-level2`, {}), onSuccess: () => invalidateCashout(qc, id) });
+}
 export function useSecondConfirm(id) {
   const qc = useQueryClient();
   return useMutation({ mutationFn: ({ totals, note }) => apiClient.post(`/v2/cashouts/${id}/second-confirm`, { totals, ...(note ? { note } : {}) }), onSuccess: () => invalidateCashout(qc, id) });

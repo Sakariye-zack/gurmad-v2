@@ -1,7 +1,7 @@
 const crypto = require('crypto');
 const { pool } = require('../db');
 const { EPSILON } = require('./financialCalculations');
-const { requiredDeposit } = require('./cashoutCalculations');
+const { requiredDeposit, needsStatement } = require('./cashoutCalculations');
 
 // Money integrity checker (risk fix 8). READ-ONLY consistency checks over the
 // money tables. Every check returns violations { check, entity, id, message,
@@ -306,6 +306,29 @@ async function checkLevel2(db) {
     else if (c.auto_approved) why = 'it was auto-approved without both confirmations';
     else why = 'it was acknowledged by someone other than its cashier';
     out.push({ check: 'level2_dual_control', entity: 'cashout', id: c.id, link: `/financial/cashouts/${c.id}`, message: `Cashout ${c.cashout_number}: ${why}.`, data: { status: c.status, ack_status: c.ack_status } });
+  }
+  // Approved by a person (not auto) => the approver must be recorded.
+  const noApprover = await db.query(
+    `SELECT id, cashout_number FROM cashouts WHERE level = 2 AND dual_control AND status = 'approved' AND NOT auto_approved AND approved_by IS NULL
+     ORDER BY id LIMIT ${MAX_PER_CHECK}`);
+  for (const c of noApprover.rows) {
+    out.push({ check: 'level2_dual_control', entity: 'cashout', id: c.id, link: `/financial/cashouts/${c.id}`,
+      message: `Cashout ${c.cashout_number}: it is approved by a person but no approver is recorded.`, data: { reason: 'approved_by_missing' } });
+  }
+  // Auto-completed with manual ZAAD / eDahab => an independent, live statement must exist.
+  const autos = await db.query(
+    `SELECT id, cashout_number, breakdown, cashier_id, created_by, head_of_cashiers_id FROM cashouts
+     WHERE level = 2 AND dual_control AND status = 'approved' AND auto_approved ORDER BY id LIMIT 2000`);
+  for (const c of autos.rows) {
+    if (!needsStatement(c)) continue;
+    const st = await db.query(
+      `SELECT 1 FROM cashout_attachments WHERE cashout_id = $1 AND kind = 'statement' AND voided_at IS NULL
+         AND uploaded_by IS NOT NULL AND uploaded_by <> ALL($2::int[]) LIMIT 1`,
+      [c.id, [c.cashier_id, c.created_by, c.head_of_cashiers_id].filter((x) => x != null)]);
+    if (!st.rows.length) {
+      out.push({ check: 'level2_dual_control', entity: 'cashout', id: c.id, link: `/financial/cashouts/${c.id}`,
+        message: `Cashout ${c.cashout_number}: it was auto-completed with manual ZAAD / eDahab but has no independent, live merchant statement.`, data: { reason: 'statement_missing' } });
+    }
   }
   return out;
 }

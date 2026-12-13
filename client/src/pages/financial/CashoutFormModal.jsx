@@ -169,6 +169,9 @@ function CashoutForm({ onClose, prefill }) {
       const result = await create.mutateAsync({
         zone_id: parseInt(effectiveZone, 10), cashier_id: parseInt(cashierId, 10), period_start: startIso, period_end: endIso,
         cash_count, electronic_confirm, shortage_reason: shortageReason.trim() || undefined, remarks: remarks.trim() || undefined,
+        // Level 2 sends exactly the hand-overs previewed; the server refuses an
+        // implicit "everything" and answers 409 when the held set changed.
+        ...(level === 2 ? { handed_in_ids: (p?.handed_in?.items || []).map((i) => i.id) } : {}),
         ...(level === 1 ? { level: 1, unapplied_received_ids: [...receivedIds], ...(isCashierRole ? {} : { receiver_user_id: parseInt(receiverId, 10) }) } : {}),
       });
       toast.success(t('fin.m.created', undefined, { number: result.data.cashout_number }));
@@ -179,6 +182,7 @@ function CashoutForm({ onClose, prefill }) {
       onClose();
       navigate(`/financial/cashouts/${result.data.id}`);
     } catch (err) {
+      if (err.code === 'HANDED_IN_CHANGED') preview.refetch();
       setError(err.message || t('common.somethingWrong'));
     }
   }

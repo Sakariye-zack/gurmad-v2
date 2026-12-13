@@ -135,8 +135,20 @@ async function confirmDual(id) {
 // automatically ({ status: 200 } is returned, nothing left to approve).
 async function approveL2(token, id, body = {}) {
   const co = await confirmDual(id);
-  if (co.status === 'approved') return { status: 200, body: { data: co }, data: co };
-  return api('PUT', `/cashouts/${id}/approve`, { token, body });
+  // `auto: true` marks the silent auto-completion (no approver ran); use
+  // approveL2Strict where the test claims the approver path.
+  if (co.status === 'approved') return { status: 200, body: { data: co }, data: co, auto: true };
+  const r = await api('PUT', `/cashouts/${id}/approve`, { token, body });
+  r.auto = false;
+  return r;
 }
 
-module.exports = { approveL2, confirmDual, api, db, insertUser, login, tokenFor, setupWorld, createInvoice, freeMagicPhone, PASSWORD };
+// Like approveL2 but fails loudly when the cashout completed by itself, so a
+// test that claims to exercise the approver path really does.
+async function approveL2Strict(token, id, body = {}) {
+  const r = await approveL2(token, id, body);
+  if (r.auto) throw new Error(`cashout ${id} auto-completed — the approver path was not exercised`);
+  return r;
+}
+
+module.exports = { approveL2Strict, approveL2, confirmDual, api, db, insertUser, login, tokenFor, setupWorld, createInvoice, freeMagicPhone, PASSWORD };

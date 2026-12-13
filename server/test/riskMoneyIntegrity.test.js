@@ -5,7 +5,7 @@
 // admin-only endpoint and the hash-deduped daily monitor.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { api, db, setupWorld, createInvoice, insertUser, tokenFor, confirmDual, approveL2 } = require('./helpers');
+const { api, db, setupWorld, createInvoice, insertUser, tokenFor, confirmDual, approveL2, approveL2Strict } = require('./helpers');
 const { pool } = require('../db');
 const mi = require('../lib/moneyIntegrity');
 
