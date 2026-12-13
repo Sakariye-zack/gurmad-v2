@@ -246,7 +246,7 @@ export default function CashoutDetailPage() {
           <div className="co-actgroup">
             <span>{t('ho2.cashier.disputedWaiting')}</span>
             <div className="btns">
-              <Button variant="secondary" icon={XCircle} isLoading={withdrawMut.isPending} onClick={async () => {
+              <Button variant="secondary" icon={XCircle} disabled={withdrawMut.isPending} onClick={async () => {
                 try { await withdrawMut.mutateAsync(); toast.success(t('ho2.cashier.withdrawn')); } catch (err) { toast.error(err.message || t('common.somethingWrong')); }
               }}>{t('ho2.cashier.withdraw')}</Button>
             </div>

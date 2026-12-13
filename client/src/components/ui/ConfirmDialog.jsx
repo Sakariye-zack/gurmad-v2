@@ -19,7 +19,7 @@ export default function ConfirmDialog({ open, onClose, onConfirm, title, message
         </>
       )}
     >
-      <p style={{ margin: 0, color: 'var(--text-muted)' }}>{message}</p>
+      <div style={{ margin: 0, color: 'var(--text-muted)' }}>{message}</div>
     </Modal>
   );
 }
