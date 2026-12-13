@@ -86,7 +86,7 @@ export default function CashierHandoversPage() {
         {!isLoading && !error && rows.length === 0 && (
           <div className="co-empty">{t('ho.cashier.empty')} <Link to="/financial/my-collectors">{t('ho.cashier.goCollectors')}</Link></div>
         )}
-        {!isLoading && !error && rows.length > 0 && (
+        {!isLoading && !error && rows.length > 0 && (<>
           <div className="co-table-wrap">
             <table className="co-table">
               <thead>
@@ -104,7 +104,22 @@ export default function CashierHandoversPage() {
               </tbody>
             </table>
           </div>
-        )}
+          <div className="co-cards">
+            {rows.map((co) => (
+              <button type="button" key={co.id} className="co-mcard" onClick={() => navigate(`/financial/cashouts/${co.id}`)}>
+                <div className="row">
+                  <span className="co-num">{co.cashout_number}</span>
+                  <span className="co-money" style={{ fontWeight: 800 }}>{co.breakdown?.totals ? fmtPair({ USD: co.breakdown.totals.USD.actual, SLSH: co.breakdown.totals.SLSH.actual }, fmtMoney(0, 'USD')) : '—'}</span>
+                </div>
+                <div className="co-period" style={{ marginTop: '6px' }}>{fmtDate(co.period_start)} – {fmtDate(co.period_end)} · {co.cashier_name || co.cashier_username || `#${co.cashier_id}`}</div>
+                <div className="chips">
+                  <LevelChip cashout={co} /><AckChip cashout={co} />
+                  {co.status === 'rejected' || co.status === 'voided' ? <span className="co-muted">{t(`status.${co.status}`)}</span> : null}
+                </div>
+              </button>
+            ))}
+          </div>
+        </>)}
       </div>
 
       <CashoutFormModal open={form} prefill={{ level: 1 }} onClose={() => setForm(false)} />
