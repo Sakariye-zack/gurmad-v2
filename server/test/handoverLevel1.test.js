@@ -335,10 +335,6 @@ test('level-1 electronic: manual eDahab/ZAAD confirmed here clears "unconfirmed"
   const fin = await row(co.id);
   assert.deepEqual([fin.status, fin.auto_approved, fin.ack_override_reason], ['approved', true, null]);
 });
-  assert.equal(ap.status, 200, JSON.stringify(ap.body));
-  const fin = await row(co.id);
-  assert.deepEqual([fin.status, fin.auto_approved, fin.ack_override_reason], ['approved', false, null]);
-});
 
 // ---------------- acknowledgement + tolerance ----------------
 

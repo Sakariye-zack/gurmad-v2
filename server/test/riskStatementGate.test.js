@@ -117,7 +117,8 @@ test('cashouts without manual electronic payments are unaffected (cash only; gat
   await pay(c1, w, 9, 'cash');
   const co1 = await cashout(w, c1, s1);
   assert.equal((await api('GET', `/cashouts/${co1.id}`, { token: w.tokens.gudoomiye })).data.statement_required, false);
-  assert.equal((await approve(w.tokens.gudoomiye, co1.id)).status, 200);
+  // both confirmations complete a balanced cash-only cashout by themselves (no approver step)
+  assert.equal((await approveL2(w.tokens.gudoomiye, co1.id)).status, 200);
 
   const c2 = await mkCashier('t_sg_gw', w);
   const s2 = iso(Date.now() - 60 * 1000);
@@ -126,5 +127,5 @@ test('cashouts without manual electronic payments are unaffected (cash only; gat
   assert.equal(gw.status, 201, JSON.stringify(gw.body));
   const co2 = await cashout(w, c2, s2);
   assert.equal((await api('GET', `/cashouts/${co2.id}`, { token: w.tokens.gudoomiye })).data.statement_required, false, 'gateway-confirmed ZAAD needs no statement');
-  assert.equal((await approve(w.tokens.gudoomiye, co2.id)).status, 200);
+  assert.equal((await approveL2(w.tokens.gudoomiye, co2.id)).status, 200);
 });
