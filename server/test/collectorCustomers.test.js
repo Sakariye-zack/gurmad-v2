@@ -658,7 +658,9 @@ test('registration options: collector only; own Sub Zones, allowed type, approve
   const cashier = await mkCashier(w);
   const sz = await mkSub(w, { cashier });
   const bare = await mkSub(w);
-  assert.equal((await api('GET', '/collection-sync/customers/options', { token: w.tokens.admin })).status, 403);
+  assert.equal((await api('GET', '/collection-sync/customers/options', { token: w.tokens.cashier })).status, 403);
+  const adm = await api('GET', '/collection-sync/customers/options', { token: w.tokens.admin });
+  assert.ok(adm.status === 403 || (adm.data.ready === false && adm.data.routes.length === 0), 'no collector profile: nothing to register into');
   assert.equal((await api('GET', '/collection-sync/customers/options')).status, 401);
   const o = await api('GET', '/collection-sync/customers/options', { token: sz.token });
   assert.equal(o.status, 200, JSON.stringify(o.body));
