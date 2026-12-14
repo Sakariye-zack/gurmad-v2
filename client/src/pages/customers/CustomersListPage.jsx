@@ -14,6 +14,7 @@ import { useI18n } from '../../i18n/I18nContext.jsx';
 import { fmtMoney } from '../../lib/money.js';
 import { formatPhone, telHref, whatsappHref } from '../../lib/phone.js';
 import { hierarchyParts, groupLabel, districtLabel } from '../../lib/hierarchy.js';
+import { APPROVER_ROLES } from '../../hooks/useCustomerRegistration.js';
 import CustomerFormModal from './CustomerFormModal.jsx';
 import AssignSubZoneModal from './AssignSubZoneModal.jsx';
 import './customers.css';
@@ -130,7 +131,7 @@ export default function CustomersListPage() {
   const nameOf = (list, id, fn) => { const x = list.find((i) => String(i.id) === String(id)); return x ? fn(x) : `#${id}`; };
   const chips = [];
   if (filters.q) chips.push({ k: 'q', label: `“${filters.q}”`, clear: () => { setSearch(''); setDebouncedQ(''); setPage(1); } });
-  const statusLabels = { active_only: t('status.active'), suspended: t('status.suspended'), archived: t('status.archived'), all: t('cl.status.all') };
+  const statusLabels = { active_only: t('status.active'), suspended: t('status.suspended'), archived: t('status.archived'), all: t('cl.status.all'), pending: t('cr.cl.pending'), rejected: t('cr.cl.rejected') };
   if (filters.status) chips.push({ k: 'status', label: statusLabels[filters.status] });
   if (filters.customer_type) chips.push({ k: 'customer_type', label: t('cust.' + filters.customer_type) });
   if (filters.zone_id) chips.push({ k: 'zone_id', label: nameOf(districts, filters.zone_id, (z) => districtLabel(z.name)), clear: () => onDistrict('') });
@@ -223,6 +224,8 @@ export default function CustomersListPage() {
           <option value="suspended">{t('status.suspended')}</option>
           <option value="archived">{t('status.archived')}</option>
           <option value="all">{t('cl.status.all')}</option>
+          {APPROVER_ROLES.includes(String(user?.role || '').toLowerCase()) && <option value="pending">{t('cr.cl.pending')}</option>}
+          {APPROVER_ROLES.includes(String(user?.role || '').toLowerCase()) && <option value="rejected">{t('cr.cl.rejected')}</option>}
         </select>
         <select className="cl-input" value={filters.customer_type} onChange={(e) => set({ customer_type: e.target.value })} aria-label={t('cust.type')}>
           <option value="">{t('cust.all_types')}</option>

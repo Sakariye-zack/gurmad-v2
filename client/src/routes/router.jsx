@@ -65,6 +65,7 @@ const MasterDataExportPage = lazy(() => import('../pages/masterData/MasterDataEx
 const CustomersListPage = lazy(() => import('../pages/customers/CustomersListPage.jsx'));
 const CustomerDetailPage = lazy(() => import('../pages/customers/CustomerDetailPage.jsx'));
 const SignupRequestsPage = lazy(() => import('../pages/customers/SignupRequestsPage.jsx'));
+const PendingCustomersPage = lazy(() => import('../pages/customers/PendingCustomersPage.jsx'));
 const EmployeesListPage = lazy(() => import('../pages/employees/EmployeesListPage.jsx'));
 const EmployeeDetailPage = lazy(() => import('../pages/employees/EmployeeDetailPage.jsx'));
 const TrucksListPage = lazy(() => import('../pages/trucks/TrucksListPage.jsx'));
@@ -134,6 +135,8 @@ const CollectorReceiptScreen = lazy(() => import('../collector/screens/ReceiptSc
 // authenticated caller server-side.
 const CollectorHandoversScreen = lazy(() => import('../collector/screens/HandoversScreen.jsx'));
 const CollectorAccountScreen = lazy(() => import('../collector/screens/AccountScreen.jsx'));
+const CollectorCustomersScreen = lazy(() => import('../collector/screens/CustomersScreen.jsx'));
+const CollectorAddCustomerScreen = lazy(() => import('../collector/screens/AddCustomerScreen.jsx'));
 
 // Real client-side routing — Information_Architecture.md §2: replaces the
 // current system's activeTab-state pattern (no per-page URLs, no deep
@@ -149,6 +152,7 @@ export const router = createBrowserRouter([
       { path: 'dashboard', element: <Dashboard /> },
       { path: 'customers', element: <CustomersListPage /> },
       { path: 'customers/signup-requests', element: <SignupRequestsPage /> },
+      { path: 'customers/pending', element: <RequireRole roles={['admin', 'gudoomiye', 'cashier']} to="/customers"><PendingCustomersPage /></RequireRole> },
       { path: 'customers/:id', element: <CustomerDetailPage /> },
       { path: 'zones', element: <ZonesListPage /> },
       { path: 'zones/:id', element: <ZoneDetailPage /> },
@@ -284,6 +288,8 @@ export const router = createBrowserRouter([
           { path: 'receipt/local/:uuid', element: <CollectorReceiptScreen /> },
           { path: 'receipt/:paymentId', element: <CollectorReceiptScreen /> },
           { path: 'handovers', element: <RequireRole roles={['collector']} to="/collector"><CollectorHandoversScreen /></RequireRole> },
+          { path: 'customers', element: <RequireRole roles={['collector']} to="/collector"><CollectorCustomersScreen /></RequireRole> },
+          { path: 'customers/new', element: <RequireRole roles={['collector']} to="/collector"><CollectorAddCustomerScreen /></RequireRole> },
           { path: 'account', element: <CollectorAccountScreen /> },
           { path: 'notifications', element: <NotificationsListPage /> },
         ],

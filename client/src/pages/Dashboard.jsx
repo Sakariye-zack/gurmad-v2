@@ -8,6 +8,7 @@ import { useCurrentZone } from '../hooks/useCurrentZone.js';
 import { useDashboardSummary, useOperationsToday, useSetupHealth } from '../hooks/useDashboard.js';
 import { useI18n } from '../i18n/I18nContext.jsx';
 import MoneyIntegrityCard from './MoneyIntegrityCard.jsx';
+import PendingCustomersCard from './PendingCustomersCard.jsx';
 import DashboardFinanceCards from './finance/DashboardFinanceCards.jsx';
 
 // Trends charts: their own lazy chunk, fetched only once the section is
@@ -66,6 +67,7 @@ export default function Dashboard() {
       />
 
       {role === 'admin' && <MoneyIntegrityCard navigate={navigate} />}
+      {(role === 'admin' || role === 'gudoomiye' || role === 'cashier') && <PendingCustomersCard navigate={navigate} />}
       {(role === 'admin' || role === 'gudoomiye') && <OperationsToday navigate={navigate} />}
       {(role === 'admin' || role === 'gudoomiye') && <SetupChecklist navigate={navigate} />}
 

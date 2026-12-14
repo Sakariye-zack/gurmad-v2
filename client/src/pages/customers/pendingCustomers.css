@@ -1,0 +1,59 @@
+/* Pending customers (collector registrations awaiting approval). Design tokens only. */
+.pc-toolbar { display: flex; gap: 12px; align-items: center; justify-content: space-between; flex-wrap: wrap; margin-bottom: 14px; }
+.pc-tabs { display: inline-flex; gap: 6px; padding: 4px; border-radius: 999px; background: var(--surface); border: 1px solid var(--border); }
+.pc-tab {
+  min-height: 40px; padding: 6px 16px; border: none; border-radius: 999px; background: transparent; color: var(--text-muted);
+  font-weight: 700; font-size: 13px; cursor: pointer; display: inline-flex; align-items: center; gap: 8px; transition: background-color .12s ease, color .12s ease;
+}
+.pc-tab:hover { color: var(--text); }
+.pc-tab:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+.pc-tab.is-active { background: var(--success-bg); color: var(--brand-ink); }
+.pc-count { min-width: 22px; padding: 1px 7px; border-radius: 999px; background: var(--brand); color: var(--on-brand); font-size: 11px; font-weight: 800; text-align: center; }
+.pc-search { position: relative; flex: 1 1 240px; max-width: 360px; display: block; }
+.pc-search svg { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); color: var(--text-muted); pointer-events: none; }
+.pc-search .pc-input { padding-left: 36px; }
+.pc-input {
+  width: 100%; min-height: 44px; padding: 9px 12px; border-radius: var(--radius-sm); border: 1px solid var(--border);
+  background: var(--surface); color: var(--text); font-size: 14px; font-family: inherit;
+}
+.pc-input:focus { outline: 2px solid var(--brand); outline-offset: 1px; }
+.pc-input[aria-invalid='true'] { border-color: var(--danger); }
+textarea.pc-input { resize: vertical; }
+
+.pc-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; grid-template-columns: 1fr; }
+@media (min-width: 900px) { .pc-list { grid-template-columns: 1fr 1fr; } }
+.pc-card {
+  display: flex; flex-direction: column; gap: 12px; padding: 14px 16px; border-radius: var(--radius-lg);
+  border: 1px solid var(--border); border-left: 4px solid var(--warning); background: var(--surface); box-shadow: var(--shadow-sm);
+}
+.pc-name { font-weight: 800; font-size: 15px; overflow-wrap: anywhere; }
+.pc-meta { display: grid; gap: 3px; font-size: 13px; margin-top: 4px; }
+.pc-line { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; overflow-wrap: anywhere; }
+.pc-muted { color: var(--text-muted); }
+.pc-danger { color: var(--danger); font-weight: 600; }
+.pc-link { color: var(--brand-ink); text-decoration: none; }
+.pc-link:hover { text-decoration: underline; }
+.pc-side { display: flex; flex-direction: column; gap: 10px; border-top: 1px solid var(--border); padding-top: 10px; }
+.pc-fee { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font-size: 13px; }
+.pc-fee-k { color: var(--text-muted); font-weight: 700; text-transform: uppercase; font-size: 11px; letter-spacing: .04em; }
+.pc-fee-v { font-weight: 800; font-variant-numeric: tabular-nums; }
+.pc-fee--none .pc-fee-v { color: var(--warning); }
+.pc-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.pc-actions > * { flex: 1 1 120px; }
+
+.pc-skeleton { min-height: 120px; gap: 10px; border-left-color: var(--border); }
+.pc-skeleton span { display: block; height: 14px; border-radius: 6px; background: var(--border); opacity: .55; animation: pc-pulse 1.2s ease-in-out infinite; }
+.pc-skeleton span:nth-child(1) { width: 55%; height: 18px; }
+.pc-skeleton span:nth-child(2) { width: 80%; }
+.pc-skeleton span:nth-child(3) { width: 40%; }
+@keyframes pc-pulse { 0%, 100% { opacity: .35; } 50% { opacity: .7; } }
+@media (prefers-reduced-motion: reduce) { .pc-skeleton span { animation: none; } }
+
+.pc-intro { margin: 0 0 14px; font-size: 13px; color: var(--text-muted); line-height: 1.5; }
+.pc-form { display: grid; gap: 12px; grid-template-columns: 1fr 1fr; }
+.pc-field { display: grid; gap: 4px; font-size: 12px; font-weight: 700; color: var(--text-muted); }
+.pc-field--wide { grid-column: 1 / -1; }
+.pc-field > span { text-transform: uppercase; letter-spacing: .03em; }
+.pc-err { color: var(--danger); font-weight: 600; text-transform: none; letter-spacing: 0; font-size: 12px; }
+.pc-banner { margin-top: 12px; padding: 10px 12px; border-radius: var(--radius-sm); background: var(--danger-bg); color: var(--danger); font-size: 13px; font-weight: 600; }
+@media (max-width: 480px) { .pc-form { grid-template-columns: 1fr; } }
