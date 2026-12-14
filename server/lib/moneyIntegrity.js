@@ -411,25 +411,32 @@ async function checkDeposits(db) {
 //    carries a documented admin override) and was never "recorded" alone;
 //  - the per-currency balance equals the sum derived from the sources.
 async function checkFinanceLedger(db) {
-  const { cashoutIncomeLines } = require('./financeLedger');
+  const { getTimezone } = require('./autoBilling');
   const out = [];
   const eps = 0.005;
-  const cashouts = (await db.query(
-    `SELECT id, cashout_number, breakdown, actual_amount FROM cashouts WHERE level = 2 AND status = 'approved' ORDER BY id LIMIT 20000`)).rows;
-  const ent = (await db.query(
-    `SELECT source_id, currency, SUM(amount) AS amt, COUNT(*)::int AS n FROM finance_ledger_entries WHERE source_type = 'cashout' GROUP BY source_id, currency`)).rows;
-  const entBy = new Map(ent.map((e) => [`${e.source_id}|${e.currency}`, e]));
+  const BATCH = 2000;
+  // SQL form of financeLedger.cashoutIncomeLines: a COUNTED breakdown carries the
+  // per-currency received amounts, anything else is legacy (actual_amount as USD).
+  const expectedSql = (cur) => (cur === 'USD'
+    ? `CASE WHEN c.breakdown->>'mode' = 'counted' AND c.breakdown->'totals' IS NOT NULL AND (c.breakdown->'totals'->'USD' IS NOT NULL OR c.breakdown->'totals'->'SLSH' IS NOT NULL)
+        THEN COALESCE((c.breakdown->'totals'->'USD'->>'actual')::numeric, 0) ELSE COALESCE(c.actual_amount, 0) END`
+    : `CASE WHEN c.breakdown->>'mode' = 'counted' AND c.breakdown->'totals' IS NOT NULL AND (c.breakdown->'totals'->'USD' IS NOT NULL OR c.breakdown->'totals'->'SLSH' IS NOT NULL)
+        THEN COALESCE((c.breakdown->'totals'->'SLSH'->>'actual')::numeric, 0) ELSE 0 END`);
   const derived = { USD: 0, SLSH: 0 };
-  for (const c of cashouts) {
-    const lines = cashoutIncomeLines(c);
-    for (const cur of ['USD', 'SLSH']) {
-      derived[cur] += lines[cur];
-      const e = entBy.get(`${c.id}|${cur}`);
-      const got = e ? Number(e.amt) : 0;
-      if (Math.abs(got - lines[cur]) > eps || (e && e.n > 1)) {
-        out.push({ check: 'finance_cashout_income', entity: 'cashout', id: c.id, link: `/financial/cashouts/${c.id}`,
-          message: `Cashout ${c.cashout_number}: the finance ledger holds ${r2(got)} ${cur} but the approved cashout counted ${r2(lines[cur])} ${cur}.`, data: { currency: cur, ledger: got, counted: lines[cur] } });
-      }
+
+  // Cashouts: expected vs ledger per cashout and currency, and the expected SUM.
+  for (const cur of ['USD', 'SLSH']) {
+    const sum = (await db.query(`SELECT COALESCE(SUM(${expectedSql(cur)}), 0) AS s FROM cashouts c WHERE c.level = 2 AND c.status = 'approved'`)).rows[0].s;
+    derived[cur] += Number(sum);
+    const bad = (await db.query(
+      `SELECT c.id, c.cashout_number, ${expectedSql(cur)} AS expected, COALESCE(e.amt, 0) AS got, COALESCE(e.n, 0) AS n
+       FROM cashouts c
+       LEFT JOIN (SELECT source_id, SUM(amount) AS amt, COUNT(*)::int AS n FROM finance_ledger_entries WHERE source_type = 'cashout' AND currency = $1 GROUP BY source_id) e ON e.source_id = c.id
+       WHERE c.level = 2 AND c.status = 'approved' AND (ABS(${expectedSql(cur)} - COALESCE(e.amt, 0)) > $2 OR COALESCE(e.n, 0) > 1)
+       ORDER BY c.id LIMIT ${MAX_PER_CHECK}`, [cur, eps])).rows;
+    for (const c of bad) {
+      out.push({ check: 'finance_cashout_income', entity: 'cashout', id: c.id, link: `/financial/cashouts/${c.id}`,
+        message: `Cashout ${c.cashout_number}: the finance ledger holds ${r2(c.got)} ${cur} but the approved cashout counted ${r2(c.expected)} ${cur}.`, data: { currency: cur, ledger: Number(c.got), counted: Number(c.expected) } });
     }
   }
   const orphans = (await db.query(
@@ -442,33 +449,50 @@ async function checkFinanceLedger(db) {
   for (const o of orphans) {
     out.push({ check: 'finance_orphan_entry', entity: 'finance_entry', id: o.id, link: '/finance/ledger', message: `Ledger entry #${o.id} points to a ${o.source_type} #${o.source_id} that does not exist or is not approved.`, data: { source_type: o.source_type, source_id: o.source_id } });
   }
-  for (const [table, srcType, voidType, sign, label, link] of [['finance_expenses', 'expense', 'expense_void', -1, 'Expense', '/finance/expenses'], ['finance_other_income', 'other_income', 'other_income_void', 1, 'Other income', '/finance/other-income']]) {
-    const rows = (await db.query(
-      `SELECT m.id, m.ref_number, m.status, m.amount, m.currency, m.amount_usd, m.requires_second, m.threshold_usd, m.recorded_by, m.second_confirmer_id, m.dual_override_reason,
-              COALESCE((SELECT SUM(e.amount) FROM finance_ledger_entries e WHERE e.source_type = $1 AND e.source_id = m.id), 0) AS main_sum,
-              (SELECT COUNT(*)::int FROM finance_ledger_entries e WHERE e.source_type = $1 AND e.source_id = m.id) AS main_n,
-              COALESCE((SELECT SUM(e.amount) FROM finance_ledger_entries e WHERE e.source_type = $2 AND e.source_id = m.id), 0) AS void_sum,
-              (SELECT COUNT(*)::int FROM finance_ledger_entries e WHERE e.source_type = $2 AND e.source_id = m.id) AS void_n
-       FROM ${table} m ORDER BY m.id LIMIT 20000`, [srcType, voidType])).rows;
-    for (const m of rows) {
-      const signed = sign * Number(m.amount);
-      let why = null;
-      if (m.status === 'pending_second') { if (m.main_n !== 0 || m.void_n !== 0) why = 'it awaits its second confirmation but already has ledger entries'; }
-      else if (m.status === 'recorded' || m.status === 'confirmed') {
-        if (m.main_n !== 1 || Math.abs(Number(m.main_sum) - signed) > eps) why = `it should have exactly one ledger entry of ${r2(signed)} ${m.currency} (found ${m.main_n} totalling ${r2(m.main_sum)})`;
-        else if (m.void_n !== 0) why = 'it is not voided but has a compensating entry';
-      } else if (m.status === 'voided') {
-        const net = Number(m.main_sum) + Number(m.void_sum);
-        if (!(m.main_n === 0 && m.void_n === 0) && !(m.main_n === 1 && m.void_n === 1 && Math.abs(net) <= eps)) why = `it is voided but its ledger entries do not net to zero (${m.main_n} + ${m.void_n} entries, net ${r2(net)})`;
+  const tz = await getTimezone();
+  for (const [table, srcType, voidType, sign, label, link, party] of [['finance_expenses', 'expense', 'expense_void', -1, 'Expense', '/finance/expenses', 'payee'], ['finance_other_income', 'other_income', 'other_income_void', 1, 'Other income', '/finance/other-income', 'payer']]) {
+    // Derived balance contribution: effective (recorded / confirmed) items only, by SQL SUM.
+    const sums = (await db.query(`SELECT currency, COALESCE(SUM(amount), 0) AS s FROM ${table} WHERE status IN ('recorded', 'confirmed') GROUP BY currency`)).rows;
+    for (const x of sums) derived[x.currency] += sign * Number(x.s);
+    // Per-item checks scanned in keyset batches (no hard cap on the table size).
+    let last = 0;
+    for (;;) {
+      const rows = (await db.query(
+        `SELECT m.id, m.ref_number, m.status, m.amount, m.currency, m.amount_usd, m.requires_second, m.requires_admin, m.threshold_usd, m.admin_threshold_usd, m.recorded_by, m.second_confirmer_id,
+                m.dual_override_reason, m.${party === 'payee' ? 'expense_date' : 'income_date'} AS biz_date, (m.created_at AT TIME ZONE $4)::date AS created_day,
+                (SELECT u.role FROM v2_users u WHERE u.id = m.second_confirmer_id) AS confirmer_role,
+                COALESCE((SELECT SUM(e.amount) FROM finance_ledger_entries e WHERE e.source_type = $1 AND e.source_id = m.id), 0) AS main_sum,
+                (SELECT COUNT(*)::int FROM finance_ledger_entries e WHERE e.source_type = $1 AND e.source_id = m.id) AS main_n,
+                COALESCE((SELECT SUM(e.amount) FROM finance_ledger_entries e WHERE e.source_type = $2 AND e.source_id = m.id), 0) AS void_sum,
+                (SELECT COUNT(*)::int FROM finance_ledger_entries e WHERE e.source_type = $2 AND e.source_id = m.id) AS void_n
+         FROM ${table} m WHERE m.id > $3 ORDER BY m.id LIMIT ${BATCH}`, [srcType, voidType, last, tz])).rows;
+      if (!rows.length) break;
+      last = rows[rows.length - 1].id;
+      for (const m of rows) {
+        const signed = sign * Number(m.amount);
+        let why = null;
+        if (m.status === 'pending_second') { if (m.main_n !== 0 || m.void_n !== 0) why = 'it awaits its second confirmation but already has ledger entries'; }
+        else if (m.status === 'recorded' || m.status === 'confirmed') {
+          if (m.main_n !== 1 || Math.abs(Number(m.main_sum) - signed) > eps) why = `it should have exactly one ledger entry of ${r2(signed)} ${m.currency} (found ${m.main_n} totalling ${r2(m.main_sum)})`;
+          else if (m.void_n !== 0) why = 'it is not voided but has a compensating entry';
+        } else if (m.status === 'voided') {
+          const net = Number(m.main_sum) + Number(m.void_sum);
+          if (!(m.main_n === 0 && m.void_n === 0) && !(m.main_n === 1 && m.void_n === 1 && Math.abs(net) <= eps)) why = `it is voided but its ledger entries do not net to zero (${m.main_n} + ${m.void_n} entries, net ${r2(net)})`;
+        }
+        if (!why) {
+          const cutoff = new Date(`${String(m.biz_date).slice(0, 10)}T00:00:00Z`).getTime() + 7 * 86400000;
+          const createdMs = new Date(`${String(m.created_day).slice(0, 10)}T00:00:00Z`).getTime();
+          if (m.status === 'recorded' && m.requires_second) why = 'it needs a second confirmation but is recorded as final';
+          else if (!m.requires_second && Number(m.amount_usd) > Number(m.threshold_usd) + 0.000001) why = `it is above the threshold (${r2(m.amount_usd)} > ${r2(m.threshold_usd)} USD) but did not require a second confirmation`;
+          else if (m.status === 'recorded' && createdMs > cutoff) why = 'it is back-dated by more than 7 days but was recorded as final without a second confirmation';
+          else if (!m.requires_admin && m.admin_threshold_usd !== null && Number(m.amount_usd) > Number(m.admin_threshold_usd) + 0.000001) why = `it is above the admin tier (${r2(m.amount_usd)} > ${r2(m.admin_threshold_usd)} USD) but did not require an admin`;
+          else if (m.status === 'confirmed' && m.requires_admin && m.confirmer_role !== 'admin') why = 'it is above the admin tier but was not confirmed by an admin';
+          else if (m.status === 'confirmed' && m.requires_admin && Number(m.second_confirmer_id) === Number(m.recorded_by)) why = 'it is above the admin tier and was confirmed by the person who recorded it';
+          else if (m.status === 'confirmed' && m.second_confirmer_id !== null && Number(m.second_confirmer_id) === Number(m.recorded_by) && !m.dual_override_reason) why = 'it was confirmed by the person who recorded it, without a documented override';
+          else if (m.status === 'confirmed' && m.second_confirmer_id === null) why = 'it is confirmed without a second confirmer';
+        }
+        if (why) out.push({ check: 'finance_movement', entity: table === 'finance_expenses' ? 'finance_expense' : 'finance_other_income', id: m.id, link: `${link}/${m.id}`, message: `${label} ${m.ref_number}: ${why}.`, data: { status: m.status } });
       }
-      if (!why) {
-        if (m.status === 'recorded' && m.requires_second) why = 'it needs a second confirmation but is recorded as final';
-        else if (!m.requires_second && Number(m.amount_usd) > Number(m.threshold_usd) + 0.000001) why = `it is above the threshold (${r2(m.amount_usd)} > ${r2(m.threshold_usd)} USD) but did not require a second confirmation`;
-        else if (m.status === 'confirmed' && m.second_confirmer_id !== null && Number(m.second_confirmer_id) === Number(m.recorded_by) && !m.dual_override_reason) why = 'it was confirmed by the person who recorded it, without a documented override';
-        else if (m.status === 'confirmed' && m.second_confirmer_id === null) why = 'it is confirmed without a second confirmer';
-      }
-      if (why) out.push({ check: 'finance_movement', entity: table === 'finance_expenses' ? 'finance_expense' : 'finance_other_income', id: m.id, link: `${link}/${m.id}`, message: `${label} ${m.ref_number}: ${why}.`, data: { status: m.status } });
-      if (m.status === 'recorded' || m.status === 'confirmed') derived[m.currency] += signed;
     }
   }
   const adj = (await db.query('SELECT currency, COALESCE(SUM(amount), 0) AS s FROM finance_adjustments GROUP BY currency')).rows;

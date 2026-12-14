@@ -39,6 +39,7 @@ export default function LedgerPage() {
           <span className="co-chip info flat">{fmtMoney(balances.SLSH, 'SLSH')}</span>
         </div>
       )}
+      <div className="co-note" style={{ marginBottom: 10 }}>{t('fin3.scopeHint')}</div>
       <div className="co-filters">
         <select className="co-input" value={filters.kind} onChange={(e) => set({ kind: e.target.value })} aria-label={t('fin3.ledger.kind')}>
           <option value="">{t('fin3.ledger.allKinds')}</option>
@@ -72,7 +73,7 @@ export default function LedgerPage() {
                 <tbody>
                   {rows.map((r) => (
                     <tr key={r.id} style={{ cursor: 'default' }}>
-                      <td>{fmtDay(r.entry_date)}</td>
+                      <td>{fmtDay(r.entry_date)}{r.posted_late ? <span className="co-chip warn flat" style={{ marginLeft: 6 }} title={t('fin3.postedLate.hint')}>{t('fin3.postedLate')}</span> : null}</td>
                       <td>{t(`fin3.kind.${r.kind}`, r.kind)}</td>
                       <td>{r.source_ref || t(`fin3.src.${r.source_type}`, r.source_type)}{r.memo ? <span className="co-muted"> · {r.memo}</span> : null}</td>
                       <td>{r.zone_name || '—'}</td>
@@ -87,7 +88,7 @@ export default function LedgerPage() {
               {rows.map((r) => (
                 <div key={r.id} className="co-mcard" style={{ cursor: 'default' }}>
                   <div className="row"><strong>{t(`fin3.kind.${r.kind}`, r.kind)}</strong><Signed value={r.amount} currency={r.currency} /></div>
-                  <div className="co-note">{fmtDay(r.entry_date)} · {r.source_ref || t(`fin3.src.${r.source_type}`, r.source_type)}</div>
+                  <div className="co-note">{fmtDay(r.entry_date)}{r.posted_late ? ` · ${t('fin3.postedLate')}` : ''} · {r.source_ref || t(`fin3.src.${r.source_type}`, r.source_type)}</div>
                   <div className="co-note">{t('fin3.col.balance')}: {fmtMoney(r.balance_after, r.currency)}</div>
                 </div>
               ))}

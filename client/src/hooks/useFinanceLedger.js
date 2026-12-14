@@ -25,7 +25,8 @@ export function useFinanceSettings() {
 export function useSaveThreshold() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (value) => apiClient.put('/v2/finance/settings', { dual_threshold_usd: value }),
+    // { dual_threshold_usd, admin_threshold_usd } (either may be omitted)
+    mutationFn: (values) => apiClient.put('/v2/finance/settings', values),
     onSuccess: () => qc.invalidateQueries({ queryKey: KEY }),
   });
 }
@@ -57,12 +58,14 @@ export function useMovement(kind, id) {
 export function useCreateMovement(kind) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ file, ...fields }) => {
-      if (kind === 'other-income') return apiClient.post('/v2/finance/other-income', fields);
+    // idempotencyKey: one per opened form, so a double submit / retry is replayed, never duplicated.
+    mutationFn: ({ file, idempotencyKey, ...fields }) => {
+      const headers = idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {};
+      if (kind === 'other-income') return apiClient.post('/v2/finance/other-income', fields, headers);
       const form = new FormData();
       for (const [k, v] of Object.entries(fields)) if (v !== undefined && v !== null && v !== '') form.append(k, String(v));
       if (file) form.append('receipt', file);
-      return apiClient.uploadFile('/v2/finance/expenses', form);
+      return apiClient.uploadFile('/v2/finance/expenses', form, headers);
     },
     onSuccess: () => qc.invalidateQueries({ queryKey: KEY }),
   });

@@ -676,7 +676,7 @@ async function buildFinanceReportDocx(report, { generatedBy = null } = {}) {
   const children = [
     ...letterhead(branding, {
       title: 'Finance report', number: `${fmtDate(report.from)} – ${fmtDate(report.to)}`,
-      lines: [`Grouped by ${report.group}`, `Generated ${new Date(report.generated_at).toLocaleString()}${generatedBy ? ` by ${generatedBy}` : ''}`],
+      lines: [`Grouped by ${report.group}`, `Generated ${report.generated_at_local || report.generated_at}${report.timezone ? ` (${report.timezone})` : ''}${generatedBy ? ` by ${generatedBy}` : ''}`],
     }),
     sectionTitle('Summary'),
     gridTable(['', 'USD', 'SLSH'], summaryRows, [40, 30, 30]),
@@ -693,6 +693,12 @@ async function buildFinanceReportDocx(report, { generatedBy = null } = {}) {
     ...(report.awaiting_second_confirmation && report.awaiting_second_confirmation.count > 0 ? [new Paragraph({
       spacing: { before: 200 }, children: [new TextRun({ text: `${report.awaiting_second_confirmation.count} expense(s) (about ${money(report.awaiting_second_confirmation.amount_usd, 'USD')}) are still awaiting their second confirmation and are NOT in the figures above.`, bold: true, color: 'B45309', size: 18 })],
     })] : []),
+    ...(report.backdated_posted_after_period > 0 ? [new Paragraph({
+      spacing: { before: 120 }, children: [new TextRun({ text: `Includes ${report.backdated_posted_after_period} back-dated entries posted after period end.`, italics: true, size: 17, color: MUTED })],
+    })] : []),
+    new Paragraph({
+      spacing: { before: 120 }, children: [new TextRun({ text: 'The ledger shows cash and electronic money received by Finance through approved cashouts, plus recorded expenses and other income. Cashout shortage settlements are not posted automatically: post an adjustment. Entries from legacy cashouts without a counted breakdown are valued as USD equivalents.', italics: true, size: 16, color: MUTED })],
+    }),
     ...footer(branding, 'System-generated finance report - source: the finance ledger'),
   ];
   const doc = new Document({ styles: DOC_STYLES, sections: [{ properties: PAGE, children }] });

@@ -1,4 +1,5 @@
 import React, { useRef, useState } from 'react';
+import { AlertTriangle } from 'lucide-react';
 import { FileText, Paperclip, ExternalLink } from 'lucide-react';
 import { Modal, Button, LoadingState, ErrorState, useToast } from '../../components/ui/index.js';
 import { apiClient } from '../../lib/apiClient.js';
@@ -10,6 +11,12 @@ import { useFinanceMeta, useCreateMovement, useSecondConfirm, useVoidMovement, u
 import { StatusChip, ACCEPT, receiptProblem, todayIso, fmtDay, fmtStamp, timelineLabel } from './FinanceBits.jsx';
 import '../financial/cashout.css';
 import './finance3.css';
+
+// getRandomValues also works on plain-http intranets where randomUUID is unavailable.
+function newIdempotencyKey() {
+  const b = globalThis.crypto.getRandomValues(new Uint8Array(16));
+  return Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+}
 
 const AMOUNT_RE = /^\d{1,12}(\.\d{1,2})?$/;
 
@@ -27,6 +34,8 @@ export function NewMovementModal({ kind, open, onClose, onDone }) {
   const [serverError, setServerError] = useState('');
   const submitting = useRef(false);
   const fileRef = useRef(null);
+  // One key per opened form: a retry or double submit of the same form is replayed by the server.
+  const [idemKey] = useState(newIdempotencyKey);
 
   const m = meta.data?.data;
   const cats = m?.categories || [];
@@ -57,12 +66,13 @@ export function NewMovementModal({ kind, open, onClose, onDone }) {
       const body = isExpense
         ? { category_id: f.category_id, amount: f.amount.trim(), currency: f.currency, payee: f.party.trim(), reason: f.reason.trim(), expense_date: f.date, zone_id: f.zone_id, file: f.file }
         : { amount: f.amount.trim(), currency: f.currency, payer: f.party.trim(), reason: f.reason.trim(), income_date: f.date, zone_id: f.zone_id || undefined };
-      const r = await create.mutateAsync(body);
+      const r = await create.mutateAsync({ ...body, idempotencyKey: idemKey });
       toast.success(r?.data?.status === 'pending_second' ? t('fin3.form.savedPending') : t('fin3.form.saved'));
+      for (const w of r?.warnings || []) if (w.code === 'NEGATIVE_BALANCE') toast.error(t('fin3.warn.negative', undefined, { cur: w.currency, bal: fmtMoney(w.balance_after, w.currency) }));
       onDone?.(r?.data);
       onClose();
     } catch (err) {
-      setServerError(err.message);
+      setServerError(err.code === 'DUPLICATE_RECENT' ? t('fin3.err.duplicate') : err.message);
     } finally { submitting.current = false; }
   }
 
@@ -98,7 +108,7 @@ export function NewMovementModal({ kind, open, onClose, onDone }) {
             </label>
           </div>
           {threshold !== undefined && (
-            <div className="co-note">{t('fin3.form.threshold', undefined, { amt: Number(threshold).toFixed(2) })}</div>
+            <div className="co-note">{t('fin3.form.threshold', undefined, { amt: Number(threshold).toFixed(2) })}{m?.admin_threshold_usd !== undefined ? ` ${t('fin3.form.adminTier', undefined, { amt: Number(m.admin_threshold_usd).toFixed(2) })}` : ''} {t('fin3.form.backdateNote')}</div>
           )}
           <label className="co-field"><span>{isExpense ? t('fin3.form.payee') : t('fin3.form.payer')}</span>
             <input className="co-input" maxLength={150} value={f.party} onChange={(e) => set({ party: e.target.value })} aria-invalid={!!errors.party} autoComplete="off" />
@@ -154,8 +164,9 @@ export function SecondConfirmDialog({ kind, row, onClose }) {
     if (busy.current || !ok) return;
     busy.current = true; setErr('');
     try {
-      await confirm.mutateAsync({ id: row.id, amount: typed.trim(), currency: row.currency, ...(note.trim() ? { note: note.trim() } : {}), ...(own ? { override_reason: override.trim() } : {}) });
+      const res = await confirm.mutateAsync({ id: row.id, amount: typed.trim(), currency: row.currency, ...(note.trim() ? { note: note.trim() } : {}), ...(own ? { override_reason: override.trim() } : {}) });
       toast.success(t('fin3.confirm.done'));
+      for (const w of res?.warnings || []) if (w.code === 'NEGATIVE_BALANCE') toast.error(t('fin3.warn.negative', undefined, { cur: w.currency, bal: fmtMoney(w.balance_after, w.currency) }));
       onClose(true);
     } catch (e) { setErr(e.message); } finally { busy.current = false; }
   }
@@ -255,9 +266,12 @@ export function MovementDetailModal({ kind, id, onClose, onConfirm, onVoid }) {
             <strong style={{ fontSize: 20 }}>{fmtMoney(row.amount, row.currency)}</strong>
             {row.currency === 'SLSH' && <span className="co-muted">≈ {fmtMoney(row.amount_usd, 'USD')}</span>}
           </div>
-          {row.status === 'pending_second' && !row.can_second_confirm && !row.can_override_confirm && <div className="co-warn" style={{ marginBottom: 12 }}>{t('fin3.waitingOther')}</div>}
+          {row.status === 'pending_second' && !row.can_second_confirm && !row.can_override_confirm && <div className="co-warn" style={{ marginBottom: 12 }}>{row.requires_admin ? t('fin3.waitingAdmin') : t('fin3.waitingOther')}</div>}
+          {(row.forced_reason || row.requires_admin || row.backdated) && (
+            <div className="f3-banner" role="note" style={{ marginBottom: 12 }}><AlertTriangle size={14} aria-hidden="true" /> {row.requires_admin ? t('fin3.reason.admin') : t(`fin3.reason.${row.forced_reason || 'backdated'}`)}</div>
+          )}
           <dl className="f3-dl">
-            <dt>{t('fin3.col.date')}</dt><dd>{fmtDay(row.expense_date || row.income_date)}</dd>
+            <dt>{t('fin3.col.date')}</dt><dd>{fmtDay(row.expense_date || row.income_date)}{row.backdated ? <span className="co-chip warn flat" style={{ marginLeft: 8 }}>{t('fin3.backdated')}</span> : null}</dd>
             {row.category_name_en && (<><dt>{t('fin3.col.category')}</dt><dd>{lang === 'so' ? row.category_name_so : row.category_name_en}</dd></>)}
             <dt>{row.payee !== undefined ? t('fin3.col.payee') : t('fin3.col.payer')}</dt><dd>{row.payee ?? row.payer}</dd>
             <dt>{t('fin3.detail.reason')}</dt><dd>{row.reason}</dd>

@@ -17,6 +17,7 @@ export default function FinanceSettingsCard() {
   const cats = useFinanceCategories(true);
   const saveCat = useSaveCategory();
   const [edited, setEdited] = useState(null);
+  const [editedAdmin, setEditedAdmin] = useState(null);
   const [err, setErr] = useState('');
   const [nc, setNc] = useState({ name_en: '', name_so: '' });
   const [catErr, setCatErr] = useState('');
@@ -24,14 +25,19 @@ export default function FinanceSettingsCard() {
   const current = settings.data?.data?.dual_threshold_usd;
   const value = edited ?? (current !== undefined ? String(current) : '');
   const setValue = setEdited;
+  const currentAdmin = settings.data?.data?.admin_threshold_usd;
+  const adminValue = editedAdmin ?? (currentAdmin !== undefined ? String(currentAdmin) : '');
 
   async function saveThreshold(e) {
     e.preventDefault();
     if (busy.current) return;
     const n = Number(value);
-    if (value.trim() === '' || !Number.isFinite(n) || n < 0 || n > 1000000 || Math.abs(n * 100 - Math.round(n * 100)) > 1e-6) { setErr(t('fin3.set.invalid')); return; }
+    const a = Number(adminValue);
+    const bad = (x, raw) => raw.trim() === '' || !Number.isFinite(x) || x < 0 || x > 1000000 || Math.abs(x * 100 - Math.round(x * 100)) > 1e-6;
+    if (bad(n, value) || bad(a, adminValue)) { setErr(t('fin3.set.invalid')); return; }
+    if (a < n) { setErr(t('fin3.set.adminBelow')); return; }
     busy.current = true; setErr('');
-    try { await save.mutateAsync(n); toast.success(t('fin3.set.saved')); } catch (ex) { setErr(ex.message); } finally { busy.current = false; }
+    try { await save.mutateAsync({ dual_threshold_usd: n, admin_threshold_usd: a }); toast.success(t('fin3.set.saved')); } catch (ex) { setErr(ex.message); } finally { busy.current = false; }
   }
   async function addCat(e) {
     e.preventDefault();
@@ -57,6 +63,10 @@ export default function FinanceSettingsCard() {
                 <Button type="submit" disabled={save.isPending}>{save.isPending ? t('common.working') : t('fin3.form.save')}</Button>
               </div>
               <span className="hint">{t('fin3.set.thresholdHint')}</span>
+            </label>
+            <label className="co-field"><span>{t('fin3.set.adminThreshold')}</span>
+              <input className="co-input" inputMode="decimal" value={adminValue} onChange={(e) => setEditedAdmin(e.target.value)} aria-invalid={!!err} style={{ maxWidth: 200 }} />
+              <span className="hint">{t('fin3.set.adminThresholdHint')}</span>
               {err && <span className="co-err" role="alert">{err}</span>}
             </label>
           </form>

@@ -4,6 +4,16 @@
 const { pool } = require('../db');
 const ct = require('./companyTime');
 const L = require('./financeLedger');
+const { getTimezone } = require('./autoBilling');
+
+// "14 Dec 2026, 09:30" in the company's timezone (never the server's).
+function formatLocal(date, tz) {
+  try {
+    return new Intl.DateTimeFormat('en-GB', { timeZone: tz || 'Africa/Mogadishu', day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }).format(date);
+  } catch {
+    return date.toISOString();
+  }
+}
 
 const { CURRENCIES, r2 } = L;
 const GROUPS = ['day', 'week', 'month'];
@@ -134,8 +144,11 @@ async function buildFinanceReport(scope, { from, to, group }, { withDistricts = 
   const pend = (await pool.query(
     `SELECT COUNT(*)::int AS n, COALESCE(SUM(m.amount_usd), 0) AS usd FROM finance_expenses m WHERE m.status = 'pending_second'${pw ? ` AND ${pw}` : ''}`, pendParams)).rows[0];
 
+  const tz = await getTimezone();
+  const generatedAt = new Date();
   return {
-    from, to, group, generated_at: new Date().toISOString(),
+    from, to, group, generated_at: generatedAt.toISOString(), generated_at_local: formatLocal(generatedAt, tz), timezone: tz,
+    backdated_posted_after_period: await L.backdatedPostedAfter(scope, { from, to }),
     summary, periods,
     expenses_by_category: [...totalCats.values()].sort((p, q) => q.amount - p.amount),
     by_district: districts,
@@ -149,13 +162,19 @@ async function buildFinanceReport(scope, { from, to, group }, { withDistricts = 
 // formula by spreadsheet programs; user-entered TEXT is prefixed with an
 // apostrophe. Numbers are written as plain digits and never prefixed (a
 // negative balance must stay a number).
+// Spreadsheet formula starters: ASCII = + - @, control whitespace, and the
+// full-width / minus-sign look-alikes Excel and Sheets also honour. A starter
+// hidden behind leading whitespace or zero-width characters counts too.
+const STARTERS = '=+\\-@\\uFF1D\\uFF0B\\uFF0D\\uFF20\\u2212\\uFE62\\uFE63\\uFE6B';
+const GUARD_RE = new RegExp(`^[\\s\\u200B-\\u200F\\u2060\\uFEFF]*[${STARTERS}]`);
+const needsCsvGuard = (s) => /^[\t\r\n]/.test(s) || GUARD_RE.test(s);
 function csvCell(v) {
   if (v === null || v === undefined) return '""';
   let s;
   if (typeof v === 'number') s = Number.isFinite(v) ? String(v) : '';
   else {
     s = String(v);
-    if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+    if (needsCsvGuard(s)) s = `'${s}`;
   }
   return `"${s.replace(/"/g, '""')}"`;
 }
@@ -188,8 +207,12 @@ function reportCsvRows(report) {
       if (x.income || x.expenses || x.adjustments || x.closing) rows.push({ section: 'district', label: d.zone_name || 'Company-wide', from: report.from, to: report.to, currency: c, income: x.income, expenses: x.expenses, adjustments: x.adjustments, net: x.net, closing: x.closing });
     }
   }
+  if (report.backdated_posted_after_period > 0) {
+    rows.push({ section: 'note', label: `Includes ${report.backdated_posted_after_period} back-dated entries posted after period end`, from: report.from, to: report.to });
+  }
+  rows.push({ section: 'note', label: 'The ledger shows cash and electronic money received by Finance through approved cashouts, plus recorded expenses and other income. Cashout shortage settlements are not posted automatically: post an adjustment.', from: report.from, to: report.to });
   return rows;
 }
 const reportToCsv = (report) => csvOf(REPORT_COLUMNS, reportCsvRows(report));
 
-module.exports = { GROUPS, MAX_RANGE_DAYS, resolveRange, buildFinanceReport, csvCell, csvOf, reportToCsv, reportCsvRows, REPORT_COLUMNS };
+module.exports = { needsCsvGuard, formatLocal, GROUPS, MAX_RANGE_DAYS, resolveRange, buildFinanceReport, csvCell, csvOf, reportToCsv, reportCsvRows, REPORT_COLUMNS };

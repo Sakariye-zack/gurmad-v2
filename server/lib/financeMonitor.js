@@ -8,7 +8,9 @@
 // drives checkOnce itself).
 const { pool } = require('../db');
 const { createStaffNotification, logNotificationFailure, bilingual } = require('./staffNotifications');
-const { financeOfficers } = require('./cashout2');
+const { financeOfficers, activeAdmins } = require('./cashout2');
+const ct = require('./companyTime');
+const L = require('./financeLedger');
 const { getTimezone, localParts } = require('./autoBilling');
 
 const OVERDUE_HOURS = 24;
@@ -19,7 +21,7 @@ const KINDS = {
 
 async function listOverdue(table, hours = OVERDUE_HOURS, client = pool) {
   const r = await client.query(
-    `SELECT id, ref_number, recorded_by, amount, currency, created_at FROM ${table}
+    `SELECT id, ref_number, recorded_by, amount, currency, created_at, requires_admin FROM ${table}
      WHERE status = 'pending_second' AND created_at < NOW() - make_interval(hours => $1) ORDER BY id`, [hours]);
   return r.rows;
 }
@@ -27,7 +29,8 @@ async function listOverdue(table, hours = OVERDUE_HOURS, client = pool) {
 // Returns { planned, sent }.
 async function checkOnce(now = new Date()) {
   const today = localParts(now, await getTimezone()).date;
-  await pool.query('DELETE FROM cashout_alerts_sent WHERE kind LIKE \'finance_%\' AND for_date < $1::date - 60', [today]);
+  // '_' is a LIKE wildcard: escape it so only our own 'finance_*' kinds are pruned.
+  await pool.query('DELETE FROM cashout_alerts_sent WHERE kind LIKE \'finance\\_%\' AND for_date < $1::date - 60', [today]);
   const plan = [];
   for (const [kind, cfg] of Object.entries(KINDS)) {
     for (const row of await listOverdue(cfg.table)) plan.push({ kind, cfg, row });
@@ -37,7 +40,8 @@ async function checkOnce(now = new Date()) {
     const claimed = await pool.query(
       `INSERT INTO cashout_alerts_sent (kind, ref_id, for_date) VALUES ($1, $2, $3) ON CONFLICT (kind, ref_id, for_date) DO NOTHING RETURNING id`, [a.kind, a.row.id, today]);
     if (!claimed.rows.length) continue;
-    const targets = await financeOfficers([a.row.recorded_by]);
+    // Above the admin tier only an admin can confirm, so only admins are nagged.
+    const targets = a.row.requires_admin ? (await activeAdmins()).filter((x) => x !== a.row.recorded_by) : await financeOfficers([a.row.recorded_by]);
     let delivered = 0;
     const amt = a.row.currency === 'SLSH' ? `${Math.round(Number(a.row.amount)).toLocaleString('en-US')} SLSH` : `$${Number(a.row.amount).toFixed(2)}`;
     for (const id of targets) {
@@ -56,7 +60,54 @@ async function checkOnce(now = new Date()) {
     }
     sent += 1;
   }
-  return { planned: plan.length, sent };
+  const split = await checkSplitPatterns(today);
+  return { planned: plan.length + split.planned, sent: sent + split.sent, split };
+}
+
+// Anti-splitting watch: 5 or more items within 7 days that each sit between
+// 80% and 100% of the confirmation threshold, by the same recorder or to the
+// same payee/payer, look like one big payment cut into pieces. Admins are told
+// once per week per subject (dedupe row keyed on the week start).
+const SPLIT_MIN_ITEMS = 5;
+const SPLIT_KINDS = [
+  { table: 'finance_expenses', party: 'payee', byRecorder: 'finance_split_rec_exp', byParty: 'finance_split_pay_exp', so: 'Kharashyo', en: 'expenses' },
+  { table: 'finance_other_income', party: 'payer', byRecorder: 'finance_split_rec_inc', byParty: 'finance_split_pay_inc', so: 'Dakhli kale', en: 'other income items' },
+];
+async function checkSplitPatterns(today) {
+  const threshold = await L.getDualThreshold();
+  const weekStart = ct.addDays(today, -ct.weekday(today));
+  const found = [];
+  if (threshold > 0) {
+    for (const k of SPLIT_KINDS) {
+      const base = `FROM ${k.table} WHERE status <> 'voided' AND created_at > NOW() - interval '7 days' AND amount_usd >= $1 AND amount_usd <= $2`;
+      const lo = threshold * 0.8;
+      const rec = await pool.query(`SELECT recorded_by AS ref, COUNT(*)::int AS n ${base} GROUP BY recorded_by HAVING COUNT(*) >= ${SPLIT_MIN_ITEMS}`, [lo, threshold]);
+      for (const r of rec.rows) found.push({ kind: k.byRecorder, ref: r.ref, n: r.n, k, subject: `user #${r.ref}` });
+      const par = await pool.query(`SELECT (hashtext(LOWER(${k.party})) & 2147483647) AS ref, MIN(${k.party}) AS name, COUNT(*)::int AS n ${base} GROUP BY LOWER(${k.party}) HAVING COUNT(*) >= ${SPLIT_MIN_ITEMS}`, [lo, threshold]);
+      for (const r of par.rows) found.push({ kind: k.byParty, ref: r.ref, n: r.n, k, subject: r.name });
+    }
+  }
+  let sent = 0;
+  for (const f of found) {
+    const claimed = await pool.query('INSERT INTO cashout_alerts_sent (kind, ref_id, for_date) VALUES ($1, $2, $3) ON CONFLICT (kind, ref_id, for_date) DO NOTHING RETURNING id', [f.kind, f.ref, weekStart]);
+    if (!claimed.rows.length) continue;
+    let delivered = 0;
+    const admins = await activeAdmins();
+    for (const id of admins) {
+      try {
+        await createStaffNotification({
+          recipientId: id, eventType: 'finance.split_pattern', entityType: 'finance_split', entityId: f.ref,
+          title: bilingual('Suurtagal: kharash la googooyay?', 'Possible split payments'),
+          body: bilingual(`${f.n} ${f.k.so} oo kala dhexeeya 80%-100% xadka xaqiijinta (${f.subject}) 7-dii maalmood ee la soo dhaafay.`,
+            `${f.n} ${f.k.en} between 80% and 100% of the confirmation limit (${f.subject}) in the last 7 days.`),
+        });
+        delivered += 1;
+      } catch (e) { logNotificationFailure('finance.split_pattern', e); }
+    }
+    if (admins.length > 0 && delivered === 0) { await pool.query('DELETE FROM cashout_alerts_sent WHERE kind = $1 AND ref_id = $2 AND for_date = $3', [f.kind, f.ref, weekStart]); continue; }
+    sent += 1;
+  }
+  return { planned: found.length, sent, found: found.map((f) => ({ kind: f.kind, ref: f.ref, n: f.n })) };
 }
 
 function startMonitor() {
@@ -69,4 +120,4 @@ function startMonitor() {
   return { first, timer };
 }
 
-module.exports = { checkOnce, startMonitor, listOverdue, OVERDUE_HOURS };
+module.exports = { checkSplitPatterns, SPLIT_MIN_ITEMS, checkOnce, startMonitor, listOverdue, OVERDUE_HOURS };

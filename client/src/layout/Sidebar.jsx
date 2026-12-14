@@ -109,10 +109,10 @@ export const NAV = [
   { to: '/hr/reports', label: 'HR Reports', icon: BarChart3, permission: 'hr_reports.view', group: 'HR & Payroll' },
 
   // ---- Finance (phase 4): Head of Finance team + owner ----
-  { to: '/finance', end: true, label: 'Finance overview', icon: Landmark, roles: ['admin', 'head_of_cashiers'], group: 'Finance' },
-  { to: '/finance/expenses', label: 'Expenses', icon: Receipt, roles: ['admin', 'head_of_cashiers'], group: 'Finance' },
-  { to: '/finance/ledger', label: 'Ledger', icon: BookOpen, roles: ['admin', 'head_of_cashiers'], group: 'Finance' },
-  { to: '/finance/report', label: 'Owner report', icon: BarChart3, roles: ['admin', 'head_of_cashiers'], group: 'Finance' },
+  { to: '/finance', end: true, label: 'Finance overview', icon: Landmark, roles: ['admin', 'head_of_cashiers', 'gudoomiye'], group: 'Finance' },
+  { to: '/finance/expenses', label: 'Expenses', icon: Receipt, roles: ['admin', 'head_of_cashiers', 'gudoomiye'], group: 'Finance' },
+  { to: '/finance/ledger', label: 'Ledger', icon: BookOpen, roles: ['admin', 'head_of_cashiers', 'gudoomiye'], group: 'Finance' },
+  { to: '/finance/report', label: 'Owner report', icon: BarChart3, roles: ['admin', 'head_of_cashiers', 'gudoomiye'], group: 'Finance' },
 
   // ---- Fleet ----
   { to: '/fleet', end: true, label: 'Fleet Overview', icon: Gauge, roles: ['admin', 'cashier', 'collector', 'gudoomiye', 'zone_accountant'], group: 'Fleet' },

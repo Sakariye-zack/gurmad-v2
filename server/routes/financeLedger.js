@@ -30,6 +30,7 @@ const FIN = ['head_of_cashiers'];                 // + admin (requireRole always
 const READ = ['head_of_cashiers', 'gudoomiye'];
 const STATUSES = ['recorded', 'pending_second', 'confirmed', 'voided'];
 const PAGE_MAX = 100;
+const MAX_ATTACHMENTS = 10;
 
 const UPLOAD_DIR = path.join(__dirname, '..', 'uploads', 'finance');
 fs.mkdirSync(UPLOAD_DIR, { recursive: true });
@@ -61,6 +62,13 @@ const parseId = (raw) => (typeof raw === 'string' && /^\d{1,9}$/.test(raw) ? par
 const dropFile = (file) => { if (file && file.path) fs.unlink(file.path, () => {}); };
 
 // ---- query parsing ----
+
+// null = none; false = present but malformed.
+function idempotencyKey(req) {
+  const v = req.get('Idempotency-Key');
+  if (v === undefined || v === '') return null;
+  return /^[A-Za-z0-9_-]{8,100}$/.test(v) ? v : false;
+}
 
 function parsePaging(q) {
   const page = q.page === undefined ? 1 : Number(q.page);
@@ -117,8 +125,9 @@ function decorate(row, user) {
   const pending = row.status === 'pending_second';
   return {
     ...row,
-    can_second_confirm: fin && pending && !own,
-    can_override_confirm: isAdmin && pending && own,
+    // Above the admin tier only an admin may confirm, and there is no self-confirm override.
+    can_second_confirm: pending && !own && (row.requires_admin ? isAdmin : fin),
+    can_override_confirm: isAdmin && pending && own && !row.requires_admin,
     can_void: row.status !== 'voided' && (isAdmin || (fin && pending && own)),
   };
 }
@@ -127,44 +136,59 @@ function decorate(row, user) {
 
 router.get('/meta', requireRole(...READ), async (req, res) => {
   try {
-    const [threshold, rate, cats] = await Promise.all([
+    const [threshold, adminThreshold, rate, cats] = await Promise.all([
       L.getDualThreshold(),
+      L.getAdminThreshold(),
       L.rateNote(),
       pool.query('SELECT id, name_en, name_so, sort FROM finance_expense_categories WHERE active = TRUE ORDER BY sort, id'),
     ]);
-    res.json({ data: { dual_threshold_usd: threshold, currencies: L.CURRENCIES, rate, categories: cats.rows, can_write: ['admin', 'head_of_cashiers'].includes(req.user.role), is_admin: req.user.role === 'admin' } });
+    res.json({ data: { dual_threshold_usd: threshold, admin_threshold_usd: adminThreshold, currencies: L.CURRENCIES, rate, categories: cats.rows, can_write: ['admin', 'head_of_cashiers'].includes(req.user.role), is_admin: req.user.role === 'admin' } });
   } catch (err) { return internal(res, err, 'load finance meta'); }
 });
 
 router.get('/settings', requireRole(...READ), async (req, res) => {
   try {
-    res.json({ data: { dual_threshold_usd: await L.getDualThreshold(), default_threshold_usd: L.DEFAULT_THRESHOLD_USD } });
+    res.json({ data: { dual_threshold_usd: await L.getDualThreshold(), admin_threshold_usd: await L.getAdminThreshold(), default_threshold_usd: L.DEFAULT_THRESHOLD_USD, default_admin_threshold_usd: L.DEFAULT_ADMIN_THRESHOLD_USD } });
   } catch (err) { return internal(res, err, 'load finance settings'); }
 });
 
+const validTier = (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 1000000 && Math.abs(v * 100 - Math.round(v * 100)) <= 1e-6;
+
+// Both tiers are admin-editable; the admin tier can never be below the first tier.
 router.put('/settings', requireRole(), async (req, res) => {
-  const v = req.body && req.body.dual_threshold_usd;
-  if (typeof v !== 'number' || !Number.isFinite(v) || v < 0 || v > 1000000 || Math.abs(v * 100 - Math.round(v * 100)) > 1e-6) {
-    return res.status(400).json({ error: { message: 'dual_threshold_usd must be a number from 0 to 1000000 with at most 2 decimals.', code: 'VALIDATION' } });
+  const b = req.body || {};
+  const hasDual = b.dual_threshold_usd !== undefined;
+  const hasAdmin = b.admin_threshold_usd !== undefined;
+  if (!hasDual && !hasAdmin) return res.status(400).json({ error: { message: 'dual_threshold_usd or admin_threshold_usd is required.', code: 'VALIDATION' } });
+  for (const [k, has] of [['dual_threshold_usd', hasDual], ['admin_threshold_usd', hasAdmin]]) {
+    if (has && !validTier(b[k])) return res.status(400).json({ error: { message: `${k} must be a number from 0 to 1000000 with at most 2 decimals.`, code: 'VALIDATION' } });
   }
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    const before = await L.getDualThreshold(client);
+    await client.query('SELECT 1 FROM company_settings WHERE id = 1 FOR UPDATE');
+    const before = { dual_threshold_usd: await L.getDualThreshold(client), admin_threshold_usd: await L.getAdminThreshold(client) };
+    const next = { dual_threshold_usd: hasDual ? b.dual_threshold_usd : before.dual_threshold_usd, admin_threshold_usd: hasAdmin ? b.admin_threshold_usd : before.admin_threshold_usd };
+    if (next.admin_threshold_usd < next.dual_threshold_usd) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ error: { message: 'admin_threshold_usd cannot be below dual_threshold_usd.', code: 'VALIDATION' } });
+    }
     await client.query(
-      `INSERT INTO company_settings (id, finance_expense_dual_threshold_usd, updated_by) VALUES (1, $1, $2)
-       ON CONFLICT (id) DO UPDATE SET finance_expense_dual_threshold_usd = EXCLUDED.finance_expense_dual_threshold_usd, updated_by = EXCLUDED.updated_by, updated_at = CURRENT_TIMESTAMP`, [v, req.user.id]);
-    await L.auditFin(client, { actorId: req.user.id, actorUsername: req.user.username, action: 'finance.threshold_changed', entityType: 'company_settings', entityId: 1,
-      before: { dual_threshold_usd: before }, after: { dual_threshold_usd: v } });
+      `INSERT INTO company_settings (id, finance_expense_dual_threshold_usd, finance_expense_admin_threshold_usd, updated_by) VALUES (1, $1, $2, $3)
+       ON CONFLICT (id) DO UPDATE SET finance_expense_dual_threshold_usd = EXCLUDED.finance_expense_dual_threshold_usd,
+         finance_expense_admin_threshold_usd = EXCLUDED.finance_expense_admin_threshold_usd, updated_by = EXCLUDED.updated_by, updated_at = CURRENT_TIMESTAMP`,
+      [next.dual_threshold_usd, next.admin_threshold_usd, req.user.id]);
+    await L.auditFin(client, { actorId: req.user.id, actorUsername: req.user.username, action: 'finance.threshold_changed', entityType: 'company_settings', entityId: 1, before, after: next });
     await client.query('COMMIT');
+    const line = (o) => `$${o.dual_threshold_usd.toFixed(2)} / $${o.admin_threshold_usd.toFixed(2)}`;
     for (const id of (await activeAdmins()).filter((x) => x !== req.user.id)) {
       try {
         await createStaffNotification({ recipientId: id, eventType: 'finance.threshold_changed', entityType: 'company_settings', entityId: 1,
-          title: bilingual('Xadka xaqiijinta labaad ee kharashka waa la beddelay', 'The expense second-confirmation threshold changed'),
-          body: bilingual(`${req.user.username}: $${before.toFixed(2)} -> $${v.toFixed(2)}`, `${req.user.username}: $${before.toFixed(2)} -> $${v.toFixed(2)}`) });
+          title: bilingual('Xadka xaqiijinta kharashka waa la beddelay', 'The expense confirmation limits changed'),
+          body: bilingual(`${req.user.username}: ${line(before)} -> ${line(next)}`, `${req.user.username}: ${line(before)} -> ${line(next)}`) });
       } catch (e) { logNotificationFailure('finance.threshold_changed', e); }
     }
-    res.json({ data: { dual_threshold_usd: v, default_threshold_usd: L.DEFAULT_THRESHOLD_USD } });
+    res.json({ data: { ...next, default_threshold_usd: L.DEFAULT_THRESHOLD_USD, default_admin_threshold_usd: L.DEFAULT_ADMIN_THRESHOLD_USD } });
   } catch (err) {
     await client.query('ROLLBACK').catch(() => {});
     return internal(res, err, 'save the finance settings');
@@ -283,7 +307,7 @@ function mountMovement(kind, base) {
     try {
       const r = await M.secondConfirm(kind, req.user, id, req.body);
       if (!r.ok) return apiFail(res, r);
-      res.json({ data: decorate(r.data, req.user) });
+      res.json({ data: decorate(r.data, req.user), warnings: r.warnings || [] });
     } catch (err) { return internal(res, err, 'confirm'); }
   });
 
@@ -310,9 +334,12 @@ router.post('/expenses', requireRole(...FIN), receiptUpload, async (req, res) =>
       }
       if (await rejectIfInfected(req, res, { filePath: file.path, label: 'finance_expense_receipt' })) return;
     }
-    const r = await M.createMovement('expense', req.user, req.body, file);
+    const key = idempotencyKey(req);
+    if (key === false) { dropFile(file); return res.status(400).json({ error: { message: 'Idempotency-Key must be 8-100 letters, digits, - or _.', code: 'VALIDATION' } }); }
+    const r = await M.createMovement('expense', req.user, req.body, file, { idempotencyKey: key });
     if (!r.ok) { dropFile(file); return apiFail(res, r); }
-    res.status(201).json({ data: decorate(r.data, req.user) });
+    if (r.replay) { dropFile(file); return res.status(200).json({ data: decorate(r.data, req.user), replay: true }); }
+    res.status(201).json({ data: decorate(r.data, req.user), warnings: r.warnings || [] });
   } catch (err) {
     dropFile(file);
     return internal(res, err, 'record the expense');
@@ -338,6 +365,8 @@ router.post('/expenses/:id/attachments', requireRole(...FIN), receiptUpload, asy
       const ex = (await client.query('SELECT id, status, ref_number FROM finance_expenses WHERE id = $1 FOR UPDATE', [id])).rows[0];
       if (!ex) { await client.query('ROLLBACK'); dropFile(file); return res.status(404).json({ error: { message: 'Expense not found.', code: 'NOT_FOUND' } }); }
       if (ex.status === 'voided') { await client.query('ROLLBACK'); dropFile(file); return res.status(409).json({ error: { message: 'A voided expense cannot take new documents.', code: 'ALREADY_VOIDED' } }); }
+      const cnt = (await client.query('SELECT COUNT(*)::int AS n FROM finance_expense_attachments WHERE expense_id = $1', [id])).rows[0].n;
+      if (cnt >= MAX_ATTACHMENTS) { await client.query('ROLLBACK'); dropFile(file); return res.status(409).json({ error: { message: `An expense can hold at most ${MAX_ATTACHMENTS} documents.`, code: 'TOO_MANY_ATTACHMENTS' } }); }
       const att = (await client.query(
         `INSERT INTO finance_expense_attachments (expense_id, original_filename, storage_path, mime_type, file_size, uploaded_by) VALUES ($1,$2,$3,$4,$5,$6)
          RETURNING id, original_filename, mime_type, file_size, uploaded_at`,
@@ -371,8 +400,10 @@ router.get('/expenses/:id/attachments/:attId/file', requireRole(...READ), async 
     if (!r.rows.length) return res.status(404).json({ error: { message: 'Attachment not found.', code: 'NOT_FOUND' } });
     const filePath = path.join(UPLOAD_DIR, path.basename(r.rows[0].storage_path));
     if (!fs.existsSync(filePath)) return res.status(404).json({ error: { message: 'File no longer exists on disk.', code: 'NOT_FOUND' } });
+    await logAudit({ actorId: req.user.id, actorUsername: req.user.username, action: 'finance.expense_receipt_downloaded', entityType: 'finance_expense', entityId: id, before: null, after: { attachment_id: attId } });
     res.setHeader('Content-Type', r.rows[0].mime_type || 'application/octet-stream');
     res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "sandbox; default-src 'none'");
     res.setHeader('Content-Disposition', 'inline');
     res.sendFile(filePath);
   } catch (err) { return internal(res, err, 'load the receipt'); }
@@ -381,9 +412,12 @@ router.get('/expenses/:id/attachments/:attId/file', requireRole(...READ), async 
 // Other income: plain JSON (a reason replaces the receipt).
 router.post('/other-income', requireRole(...FIN), async (req, res) => {
   try {
-    const r = await M.createMovement('income', req.user, req.body, null);
+    const key = idempotencyKey(req);
+    if (key === false) return res.status(400).json({ error: { message: 'Idempotency-Key must be 8-100 letters, digits, - or _.', code: 'VALIDATION' } });
+    const r = await M.createMovement('income', req.user, req.body, null, { idempotencyKey: key });
     if (!r.ok) return apiFail(res, r);
-    res.status(201).json({ data: decorate(r.data, req.user) });
+    if (r.replay) return res.status(200).json({ data: decorate(r.data, req.user), replay: true });
+    res.status(201).json({ data: decorate(r.data, req.user), warnings: r.warnings || [] });
   } catch (err) { return internal(res, err, 'record the income'); }
 });
 mountMovement('income', '/other-income');

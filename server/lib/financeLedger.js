@@ -22,6 +22,7 @@ const KINDS = ['income_cashout', 'income_other', 'expense', 'adjustment'];
 const MAX_USD = 10000000; // sanity ceiling for one movement (USD value)
 const MAX_NATIVE = { USD: 10000000, SLSH: 100000000000 };
 const MIN_REASON = 10;
+const LATE_POST_DAYS = 7;
 const r2 = (x) => Math.round((Number(x) + Number.EPSILON) * 100) / 100;
 const fail = (status, code, message) => ({ ok: false, status, error: { code, message } });
 
@@ -50,6 +51,16 @@ async function getDualThreshold(client = pool) {
   return Number.isFinite(v) && v >= 0 ? v : DEFAULT_THRESHOLD_USD;
 }
 
+const DEFAULT_ADMIN_THRESHOLD_USD = 500;
+// Second tier (admin-editable): above it the second confirmer must be an ADMIN.
+// Never below the first tier (a smaller stored value is lifted to it).
+async function getAdminThreshold(client = pool) {
+  const r = await client.query('SELECT finance_expense_admin_threshold_usd AS a FROM company_settings WHERE id = 1');
+  const raw = r.rows[0] && r.rows[0].a !== null && r.rows[0].a !== undefined ? Number(r.rows[0].a) : DEFAULT_ADMIN_THRESHOLD_USD;
+  const v = Number.isFinite(raw) && raw >= 0 ? raw : DEFAULT_ADMIN_THRESHOLD_USD;
+  return Math.max(v, await getDualThreshold(client));
+}
+
 async function localToday(now = new Date()) {
   return ct.localDate(now, await getTimezone());
 }
@@ -74,7 +85,9 @@ function scopeWhere(scope, alias, params) {
 function cashoutIncomeLines(co) {
   const b = co && co.breakdown;
   const t = b && b.totals;
-  if (t && (t.USD || t.SLSH)) {
+  // Only a COUNTED breakdown carries real per-currency received amounts; any
+  // other shape (expected_only, missing) is a legacy row valued by actual_amount.
+  if (b && b.mode === 'counted' && t && (t.USD || t.SLSH)) {
     return { USD: r2(Number((t.USD && t.USD.actual) || 0)), SLSH: r2(Number((t.SLSH && t.SLSH.actual) || 0)), legacy: false };
   }
   return { USD: r2(Number((co && co.actual_amount) || 0)), SLSH: 0, legacy: true };
@@ -109,7 +122,7 @@ async function postCashoutIncome(client, cashout, actor = null) {
     const row = await postEntry(client, {
       entry_date, kind: 'income_cashout', currency, amount: lines[currency], source_type: 'cashout', source_id: cashout.id,
       zone_id: cashout.zone_id, created_by: actor ? actor.id : null,
-      memo: `Cashout ${cashout.cashout_number}${lines.legacy ? ' (legacy, USD equivalent)' : ''}`,
+      memo: `Cashout ${cashout.cashout_number}${lines.legacy ? ' (legacy: no counted breakdown, USD equivalent of the recorded actual amount)' : ''}`,
     });
     if (row) posted.push(row);
   }
@@ -180,6 +193,7 @@ async function listLedger(scope, f, { page, limit }) {
       FROM finance_ledger_entries e ${base.length ? `WHERE ${base.join(' AND ')}` : ''})`;
   const whereOuter = outer.length ? `WHERE ${outer.join(' AND ')}` : '';
   const total = Number((await pool.query(`${cte} SELECT COUNT(*)::int AS n FROM r ${whereOuter}`, params)).rows[0].n);
+  const tzParams = [...params, await getTimezone()];
   const rows = (await pool.query(
     `${cte}
      SELECT r.id, r.entry_date, r.kind, r.currency, r.amount, r.balance_after, r.source_type, r.source_id, r.zone_id, r.created_by, r.memo, r.created_at,
@@ -190,9 +204,10 @@ async function listLedger(scope, f, { page, limit }) {
               WHEN 'other_income' THEN (SELECT ref_number FROM finance_other_income WHERE id = r.source_id)
               WHEN 'other_income_void' THEN (SELECT ref_number FROM finance_other_income WHERE id = r.source_id)
               ELSE NULL END AS source_ref,
-            (SELECT name FROM zones WHERE id = r.zone_id) AS zone_name
+            (SELECT name FROM zones WHERE id = r.zone_id) AS zone_name,
+            ((r.created_at AT TIME ZONE $${tzParams.length})::date > r.entry_date + ${LATE_POST_DAYS}) AS posted_late
      FROM r ${whereOuter} ORDER BY r.entry_date DESC, r.id DESC
-     LIMIT ${Number(limit)} OFFSET ${Number((page - 1) * limit)}`, params)).rows;
+     LIMIT ${Number(limit)} OFFSET ${Number((page - 1) * limit)}`, tzParams)).rows;
   return { rows: rows.map(shapeEntry), total };
 }
 
@@ -246,6 +261,20 @@ async function ledgerSummary(scope, { from, to }) {
   return { from, to, currencies: byCur, converted_usd: usd, rate_note: rate };
 }
 
+// Entries dated inside [from, to] that were POSTED after the period ended
+// (company-local date of created_at > to): the "closed period" footnote.
+async function backdatedPostedAfter(scope, { from, to }) {
+  const params = [];
+  const sw = scopeWhere(scope, 'e', params);
+  params.push(from); const pf = params.length;
+  params.push(to); const pt = params.length;
+  params.push(await getTimezone()); const pz = params.length;
+  const r = await pool.query(
+    `SELECT COUNT(*)::int AS n FROM finance_ledger_entries e
+     WHERE e.entry_date >= $${pf} AND e.entry_date <= $${pt} AND (e.created_at AT TIME ZONE $${pz})::date > $${pt}::date${sw ? ` AND ${sw}` : ''}`, params);
+  return r.rows[0].n;
+}
+
 // Live balance per currency (scoped).
 async function balances(scope, client = pool) {
   const params = [];
@@ -257,7 +286,7 @@ async function balances(scope, client = pool) {
 }
 
 module.exports = {
-  CURRENCIES, KINDS, DEFAULT_THRESHOLD_USD, MAX_USD, MAX_NATIVE, MIN_REASON, FIN_ROLES, READ_ROLES, ZONE_SCOPED, r2, fail,
-  auditFin, isIsoDate, getDualThreshold, localToday, resolveScope, scopeWhere, cashoutIncomeLines, postEntry, postCashoutIncome,
+  CURRENCIES, KINDS, DEFAULT_THRESHOLD_USD, DEFAULT_ADMIN_THRESHOLD_USD, LATE_POST_DAYS, MAX_USD, MAX_NATIVE, MIN_REASON, FIN_ROLES, READ_ROLES, ZONE_SCOPED, r2, fail,
+  auditFin, isIsoDate, getDualThreshold, getAdminThreshold, backdatedPostedAfter, localToday, resolveScope, scopeWhere, cashoutIncomeLines, postEntry, postCashoutIncome,
   backfillCashoutIncome, listLedger, ledgerSummary, balances, rateNote, toUsd,
 };

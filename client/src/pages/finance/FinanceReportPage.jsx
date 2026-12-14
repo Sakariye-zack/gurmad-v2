@@ -72,6 +72,7 @@ export default function FinanceReportPage() {
       {valid && q.error && <ErrorState message={q.error.message} onRetry={q.refetch} />}
       {valid && r && (
         <>
+          {r.backdated_posted_after_period > 0 && <div className="f3-banner" role="status">{t('fin3.rep.backdated', undefined, { n: r.backdated_posted_after_period })}</div>}
           {pending > 0 && <div className="f3-banner" role="status">{t('fin3.rep.pendingWarn', undefined, { n: pending })}</div>}
           <div className="f3-bal">
             {['USD', 'SLSH'].map((cur) => {
@@ -144,6 +145,7 @@ export default function FinanceReportPage() {
               </div>
             </div>
           )}
+          <div className="co-note" style={{ marginTop: 12 }}>{t('fin3.scopeHint')}{r.generated_at_local ? ` ${t('fin3.rep.generated', undefined, { at: r.generated_at_local, tz: r.timezone || '' })}` : ''}</div>
         </>
       )}
     </div>

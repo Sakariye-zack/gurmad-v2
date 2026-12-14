@@ -140,6 +140,7 @@ const TAXONOMY = {
   'finance.expense_override_confirmed': { category: 'Financial', severity: 'CRITICAL' },
   'finance.expense_voided':      { category: 'Financial', severity: 'WARNING' },
   'finance.expense_attachment_added': { category: 'Cashout Documents', severity: 'INFO' },
+  'finance.expense_receipt_downloaded': { category: 'Cashout Documents', severity: 'INFO' },
   'finance.other_income_recorded': { category: 'Financial', severity: 'INFO' },
   'finance.other_income_second_confirmed': { category: 'Financial', severity: 'INFO' },
   'finance.other_income_override_confirmed': { category: 'Financial', severity: 'CRITICAL' },

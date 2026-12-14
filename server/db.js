@@ -2356,6 +2356,8 @@ function financeMovementTableSql(table, partyCol, dateCol, extra) {
 
 async function runFinanceLedgerMigrations() {
   await pool.query(`ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS finance_expense_dual_threshold_usd NUMERIC(12,2);`);
+  // Second tier: above this an ADMIN must give the second confirmation (default 500).
+  await pool.query(`ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS finance_expense_admin_threshold_usd NUMERIC(12,2);`);
   await pool.query(`
     CREATE TABLE IF NOT EXISTS finance_expense_categories (
       id SERIAL PRIMARY KEY,
@@ -2378,6 +2380,14 @@ async function runFinanceLedgerMigrations() {
   await pool.query(financeMovementTableSql('finance_expenses', 'payee', 'expense_date', 'category_id INTEGER NOT NULL REFERENCES finance_expense_categories(id) ON DELETE RESTRICT,'));
   await pool.query(financeMovementTableSql('finance_other_income', 'payer', 'income_date', ''));
   for (const [t, dateCol] of [['finance_expenses', 'expense_date'], ['finance_other_income', 'income_date']]) {
+    // Review round: anti-splitting / admin tier / back-dating / idempotent create.
+    await pool.query(`ALTER TABLE ${t} ADD COLUMN IF NOT EXISTS requires_admin BOOLEAN NOT NULL DEFAULT FALSE;`);
+    await pool.query(`ALTER TABLE ${t} ADD COLUMN IF NOT EXISTS admin_threshold_usd NUMERIC(12,2);`);
+    await pool.query(`ALTER TABLE ${t} ADD COLUMN IF NOT EXISTS backdated BOOLEAN NOT NULL DEFAULT FALSE;`);
+    await pool.query(`ALTER TABLE ${t} ADD COLUMN IF NOT EXISTS forced_reason VARCHAR(30);`);
+    await pool.query(`ALTER TABLE ${t} ADD COLUMN IF NOT EXISTS idempotency_key VARCHAR(100);`);
+    await pool.query(`CREATE UNIQUE INDEX IF NOT EXISTS uq_${t}_idem ON ${t}(recorded_by, idempotency_key) WHERE idempotency_key IS NOT NULL;`);
+    await pool.query(`CREATE INDEX IF NOT EXISTS idx_${t}_recorder_created ON ${t}(recorded_by, created_at);`);
     await pool.query(`CREATE INDEX IF NOT EXISTS idx_${t}_date ON ${t}(${dateCol} DESC, id DESC);`);
     await pool.query(`CREATE INDEX IF NOT EXISTS idx_${t}_zone ON ${t}(zone_id);`);
     await pool.query(`CREATE INDEX IF NOT EXISTS idx_${t}_pending ON ${t}(created_at) WHERE status = 'pending_second';`);

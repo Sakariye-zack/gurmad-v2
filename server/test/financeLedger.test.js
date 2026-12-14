@@ -40,6 +40,10 @@ async function setThreshold(w, v = 50) {
   const r = await api('PUT', '/finance/settings', { token: w.tokens.admin, body: { dual_threshold_usd: v } });
   assert.equal(r.status, 200, JSON.stringify(r.body));
 }
+async function setTiers(w, dual = 50, admin = 500) {
+  const r = await api('PUT', '/finance/settings', { token: w.tokens.admin, body: { dual_threshold_usd: dual, admin_threshold_usd: admin } });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+}
 async function mkHead(name) {
   const u = `fl_${name}_${uniq()}`;
   const id = await insertUser(u, 'head_of_cashiers', null);
@@ -52,11 +56,11 @@ async function mkUser(name, role, zoneName = null) {
 }
 
 // multipart POST (expenses carry their receipt in the same request).
-async function multipart(path, token, fields, file = { data: PNG, name: 'receipt.png', type: 'image/png' }) {
+async function multipart(path, token, fields, file = { data: PNG, name: 'receipt.png', type: 'image/png' }, headers = {}) {
   const form = new FormData();
   for (const [k, v] of Object.entries(fields)) if (v !== undefined) form.append(k, String(v));
   if (file) form.append('receipt', new Blob([file.data], { type: file.type }), file.name);
-  const res = await fetch(BASE + '/api/v2' + path, { method: 'POST', headers: { Authorization: 'Bearer ' + token }, body: form });
+  const res = await fetch(BASE + '/api/v2' + path, { method: 'POST', headers: { Authorization: 'Bearer ' + token, ...headers }, body: form });
   let body = null; try { body = await res.json(); } catch (_) { /* none */ }
   return { status: res.status, body, data: body && body.data };
 }
@@ -70,8 +74,16 @@ async function category(w) {
 async function expenseBody(w, over = {}) {
   return { category_id: await category(w), amount: '10.00', currency: 'USD', payee: 'Test Payee', reason: 'Office supplies purchase', expense_date: await today(), ...over };
 }
-async function expense(w, token, over = {}, file) {
-  return multipart('/finance/expenses', token, await expenseBody(w, over), file);
+// The anti-splitting rule sums a recorder's items of the day, so tests that pass the
+// shared head token get a FRESH recorder for every item (unless they ask otherwise).
+async function recorderFor(w, token) { return token === w.tokens.head ? (await mkHead('r')).token : token; }
+async function expense(w, token, over = {}, file, headers) {
+  return multipart('/finance/expenses', await recorderFor(w, token), await expenseBody(w, over), file, headers);
+}
+// A different finance officer gives the second confirmation (admin when asked).
+async function confirmWith(w, id, amount, currency = 'USD', asAdmin = false) {
+  const token = asAdmin ? w.tokens.admin : (await mkHead('c')).token;
+  return api('POST', `/finance/expenses/${id}/second-confirm`, { token, body: { amount: String(amount), currency } });
 }
 const entriesOf = async (srcType, id) => (await db.query('SELECT * FROM finance_ledger_entries WHERE source_type = $1 AND source_id = $2 ORDER BY id', [srcType, id])).rows;
 const balance = async (token, cur = 'USD') => num((await api('GET', '/finance/ledger?limit=1', { token })).body.meta.balances[cur]);
@@ -138,7 +150,7 @@ test('RBAC matrix: finance roles read/write, gudoomiye read-only, everyone else 
 test('threshold setting: default, strict validation, admin only, audited', async () => {
   const w = await setupWorld();
   await setThreshold(w, 50);
-  assert.deepEqual((await api('GET', '/finance/settings', { token: w.tokens.head })).data, { dual_threshold_usd: 50, default_threshold_usd: 50 });
+  assert.deepEqual((await api('GET', '/finance/settings', { token: w.tokens.head })).data, { dual_threshold_usd: 50, admin_threshold_usd: 500, default_threshold_usd: 50, default_admin_threshold_usd: 500 });
   for (const bad of [-1, 1000001, '50', null, NaN, 10.123, undefined]) {
     assert.equal((await api('PUT', '/finance/settings', { token: w.tokens.admin, body: { dual_threshold_usd: bad } })).status, 400, `bad ${bad}`);
   }
@@ -184,7 +196,7 @@ test('expense validation: receipt required, strict amount / currency / dates / t
     { amount: 'abc' }, { amount: '-5' }, { amount: '0' }, { amount: '0.00' }, { amount: '1.234' }, { amount: '' }, { amount: '1e3' }, { amount: '99999999999999999' },
     { currency: 'EUR' }, { currency: '' }, { currency: 'SLSH', amount: '10.5' }, { currency: 'SLSH', amount: '100000000001' }, { amount: '10000001' },
     { payee: 'x' }, { payee: 'p'.repeat(151) }, { reason: 'abcd' }, { reason: 'r'.repeat(1001) },
-    { expense_date: '2026-13-40' }, { expense_date: 'yesterday' }, { expense_date: '' }, { expense_date: ct.addDays(await today(), 1) }, { expense_date: ct.addDays(await today(), -401) },
+    { expense_date: '2026-13-40' }, { expense_date: 'yesterday' }, { expense_date: '' }, { expense_date: ct.addDays(await today(), 1) }, { expense_date: ct.addDays(await today(), -91) },
     { category_id: 'x' }, { category_id: '0' }, { category_id: '99999999' }, { zone_id: 'abc' }, { zone_id: '99999999' },
   ];
   for (const b of bad) assert.equal((await expense(w, t, b)).status, 400, JSON.stringify(b));
@@ -224,11 +236,11 @@ test('threshold: below / exactly equal = single recorder; above = pending second
     await setThreshold(w, 0);
     assert.equal((await expense(w, t, { amount: '0.01' })).data.status, 'pending_second');
     // a changed threshold never rewrites an existing record
-    await setThreshold(w, 1000);
+    await setTiers(w, 1000, 5000);
     assert.equal((await api('GET', `/finance/expenses/${above.data.id}`, { token: t })).data.status, 'pending_second');
     assert.equal(num((await api('GET', `/finance/expenses/${above.data.id}`, { token: t })).data.threshold_usd), 50, 'threshold snapshot kept');
   } finally {
-    await setThreshold(w, 50);
+    await setTiers(w, 50, 500);
     await ensureRate(w, prev);
   }
 });
@@ -344,8 +356,8 @@ test('concurrency: two second-confirms and two voids at once -> exactly one winn
   assert.deepEqual(vs.map((r) => r.status).sort(), [200, 409]);
   assert.equal((await entriesOf('expense_void', e.data.id)).length, 1, 'exactly one compensating entry');
   // confirm racing void on a fresh pending record: either order ends consistent
-  const e2 = await expense(w, rec.token, { amount: '400.00' });
-  const rr = await Promise.all([c2(a.token, e2.data.id, body), api('POST', `/finance/expenses/${e2.data.id}/void`, { token: w.tokens.admin, body: { reason: 'void racing the confirm' } })]);
+  const e2 = await expense(w, rec.token, { amount: '410.00' });
+  const rr = await Promise.all([c2(a.token, e2.data.id, { amount: '410.00', currency: 'USD' }), api('POST', `/finance/expenses/${e2.data.id}/void`, { token: w.tokens.admin, body: { reason: 'void racing the confirm' } })]);
   assert.ok(rr.every((r) => [200, 409].includes(r.status)));
   const main = (await entriesOf('expense', e2.data.id)).length; const rev = (await entriesOf('expense_void', e2.data.id)).length;
   assert.ok((main === 0 && rev === 0) || (main === 1 && rev === 1), 'never an unreversed entry on a voided expense');
@@ -459,7 +471,7 @@ test('admin approval path (non-automatic) also posts income; legacy USD-only row
   assert.ok((await db.query("SELECT 1 FROM v2_audit_log WHERE action = 'finance.ledger_backfill'")).rows.length >= 1);
   // legacy-shaped row (no counted breakdown): USD-equivalent actual_amount
   assert.deepEqual(L.cashoutIncomeLines({ breakdown: null, actual_amount: '33.5' }), { USD: 33.5, SLSH: 0, legacy: true });
-  assert.deepEqual(L.cashoutIncomeLines({ breakdown: { totals: { USD: { actual: 4 }, SLSH: { actual: 15000 } } } }), { USD: 4, SLSH: 15000, legacy: false });
+  assert.deepEqual(L.cashoutIncomeLines({ breakdown: { mode: 'counted', totals: { USD: { actual: 4 }, SLSH: { actual: 15000 } } } }), { USD: 4, SLSH: 15000, legacy: false });
 });
 
 // ---------------------------------------------------------------- attachments
@@ -511,7 +523,7 @@ test('expense list: pagination, filters, search (wildcards are literal), strict 
   await ensureRate(w); await setThreshold(w, 50);
   const t = w.tokens.head;
   const key = uniq();
-  const d1 = await daysAgo(200); const d2 = await daysAgo(199);
+  const d1 = await daysAgo(3); const d2 = await daysAgo(2);
   const cat = (await api('POST', '/finance/categories', { token: w.tokens.admin, body: { name_en: 'List cat ' + key, name_so: 'List cat so ' + key } })).data;
   const mk = (over) => expense(w, t, { category_id: cat.id, ...over });
   const e1 = await mk({ payee: `Alpha ${key}`, expense_date: d1, amount: '5.00' });
@@ -533,8 +545,8 @@ test('expense list: pagination, filters, search (wildcards are literal), strict 
   assert.equal((await list(`category_id=${cat.id}&q=_`)).body.meta.total, 0, '_ is not a wildcard');
   assert.equal((await list(`q=${e2.data.ref_number}`)).body.meta.total, 1, 'search by number');
   assert.equal(all.data[0].category_name_en, 'List cat ' + key);
-  const row = all.data.find((r) => r.id === e2.data.id) || (await list(`category_id=${cat.id}`)).data.find((r) => r.id === e2.data.id);
-  assert.deepEqual([row.can_second_confirm, row.can_void], [false, true]);
+  const row = (await api('GET', `/finance/expenses?category_id=${cat.id}`, { token: w.tokens.admin })).data.find((r) => r.id === e2.data.id);
+  assert.deepEqual([row.can_second_confirm, row.can_void], [true, true], 'admin may confirm another recorder\'s pending item and void it');
   for (const bad of ['page=0', 'page=abc', 'limit=0', 'limit=101', 'limit=-1', 'status=zzz', 'currency=EUR', 'date_from=2026-02-30', 'date_from=2026-02-02&date_to=2026-01-01', 'category_id=x', 'zone_id=1;drop', `q=${'x'.repeat(101)}`]) {
     assert.equal((await list(bad)).status, 400, bad);
   }
@@ -580,7 +592,7 @@ test('zone scoping is fail-closed: gudoomiye sees only his district; one without
 test('ledger running balance, summary (opening / income / expenses / closing) and USD conversion note', async () => {
   const w = await setupWorld();
   await ensureRate(w); await setThreshold(w, 50);
-  const d1 = await daysAgo(250); const d2 = await daysAgo(249);
+  const d1 = await daysAgo(6); const d2 = await daysAgo(5);
   const adm = w.tokens.admin;
   const s0 = (await api('GET', `/finance/ledger/summary?from=${d1}&to=${d2}`, { token: adm })).data;
   await expense(w, w.tokens.head, { amount: '10.00', expense_date: d1 });
@@ -612,11 +624,14 @@ test('owner report: day / week / month grouping, categories, per-district for ad
   await ensureRate(w); await setThreshold(w, 50);
   const key = uniq();
   const cat = (await api('POST', '/finance/categories', { token: w.tokens.admin, body: { name_en: 'Rep cat ' + key, name_so: 'Rep so ' + key } })).data;
-  const from = await daysAgo(330); const to = ct.addDays(from, 9);
+  const from = await daysAgo(80); const to = ct.addDays(from, 9);
   const mid = ct.addDays(from, 4);
-  await expense(w, w.tokens.head, { category_id: cat.id, amount: '8.00', expense_date: from, zone_id: w.zoneA.id });
-  await expense(w, w.tokens.head, { category_id: cat.id, amount: '4.00', expense_date: mid, zone_id: w.zoneB.id });
-  await expense(w, w.tokens.head, { category_id: cat.id, amount: '1000', currency: 'SLSH', expense_date: mid });
+  // older than 7 days: forced through the second confirmation, then they hit the ledger on their business date
+  for (const [amount, cur, date, zone] of [['8.00', 'USD', from, w.zoneA.id], ['4.00', 'USD', mid, w.zoneB.id], ['1000', 'SLSH', mid, undefined]]) {
+    const e = await expense(w, w.tokens.head, { category_id: cat.id, amount, currency: cur, expense_date: date, zone_id: zone });
+    assert.equal(e.data.status, 'pending_second');
+    assert.equal((await confirmWith(w, e.data.id, amount, cur)).status, 200);
+  }
   const get = (group, token = w.tokens.admin, extra = '') => api('GET', `/finance/reports/finance?from=${from}&to=${to}&group=${group}${extra}`, { token });
   const day = (await get('day')).data;
   assert.equal(day.periods.length, 10);
@@ -656,8 +671,9 @@ test('CSV export is formula-injection safe and numbers stay numbers; Word docume
   // end to end: a category named like a formula
   const evil = await api('POST', '/finance/categories', { token: w.tokens.admin, body: { name_en: `=HYPERLINK("http://evil.example","x") ${uniq()}`, name_so: 'xx evil' } });
   assert.equal(evil.status, 201);
-  const from = await daysAgo(320); const to = ct.addDays(from, 2);
-  await expense(w, w.tokens.head, { category_id: evil.data.id, amount: '3.00', expense_date: from });
+  const from = await daysAgo(60); const to = ct.addDays(from, 2);
+  const ev = await expense(w, w.tokens.head, { category_id: evil.data.id, amount: '3.00', expense_date: from });
+  assert.equal((await confirmWith(w, ev.data.id, '3.00')).status, 200);
   const res = await fetch(`${BASE}/api/v2/finance/reports/finance/export.csv?from=${from}&to=${to}&group=day`, { headers: { Authorization: 'Bearer ' + w.tokens.admin } });
   assert.equal(res.status, 200); assert.match(res.headers.get('content-type'), /^text\/csv/);
   assert.match(res.headers.get('content-disposition'), /attachment; filename="finance-/);
@@ -785,3 +801,326 @@ test('audit taxonomy knows every phase-4 action; money validation helpers', asyn
   assert.deepEqual(M.parseAmount(7, 'SLSH'), { value: 7 });
   for (const [v, c] of [['1.234', 'USD'], ['-1', 'USD'], ['0', 'USD'], [NaN, 'USD'], [Infinity, 'USD'], ['1.5', 'SLSH'], [{}, 'USD'], [null, 'USD'], ['1,000', 'USD'], [' ', 'USD']]) assert.ok(M.parseAmount(v, c).error, `${v} ${c}`);
 });
+
+// ================================================================ review round (phase 4 fixes)
+
+const adminIds = async () => (await db.query(`SELECT id FROM v2_users WHERE role = 'admin' AND is_active = TRUE`)).rows.map((r) => r.id);
+
+test('anti-splitting: a recorder\'s items of the day add up (equal passes, above is forced, voided and confirmed items do not count)', async () => {
+  const w = await setupWorld();
+  await ensureRate(w); await setTiers(w, 50, 500);
+  const mk = (r, amount, over = {}) => expense(w, r.token, { amount, payee: `Split ${uniq()}`, ...over });
+  // 24 + 26 = exactly 50: both single-recorder
+  const a = await mkHead('sa');
+  const a1 = await mk(a, '24.00'); const a2 = await mk(a, '26.00');
+  assert.deepEqual([a1.data.status, a2.data.status], ['recorded', 'recorded']);
+  // one cent over: forced, with the reason stored
+  const a3 = await mk(a, '0.01');
+  assert.equal(a3.data.status, 'pending_second'); assert.equal(a3.data.forced_reason, 'cumulative_day'); assert.equal(a3.data.requires_second, true);
+  assert.equal((await entriesOf('expense', a3.data.id)).length, 0);
+  // 30 then 21 split in two
+  const b = await mkHead('sb');
+  assert.equal((await mk(b, '30.00')).data.status, 'recorded');
+  const b2 = await mk(b, '21.00');
+  assert.deepEqual([b2.data.status, b2.data.forced_reason], ['pending_second', 'cumulative_day']);
+  // a voided item stops counting
+  const c = await mkHead('sc');
+  const c1 = await mk(c, '40.00');
+  assert.equal((await api('POST', `/finance/expenses/${c1.data.id}/void`, { token: w.tokens.admin, body: { reason: 'void to free the daily room' } })).status, 200);
+  assert.equal((await mk(c, '40.00', { payee: 'Other Payee ' + uniq() })).data.status, 'recorded');
+  // a second-confirmed item stops counting
+  const d = await mkHead('sd');
+  const d1 = await mk(d, '100.00');
+  assert.equal((await confirmWith(w, d1.data.id, '100.00')).status, 200);
+  assert.equal((await mk(d, '45.00')).data.status, 'recorded');
+  // other income follows the same rule
+  const e = await mkHead('se');
+  const today0 = await today();
+  const mkInc = (amount, payer) => api('POST', '/finance/other-income', { token: e.token, body: { amount, currency: 'USD', payer, reason: 'Small recurring sale', income_date: today0 } });
+  assert.equal((await mkInc(30, 'Buyer One')).data.status, 'recorded');
+  const i2 = await mkInc(21, 'Buyer Two');
+  assert.deepEqual([i2.data.status, i2.data.forced_reason], ['pending_second', 'cumulative_day']);
+  // audit keeps the reason
+  assert.equal((await audit('finance.expense_recorded', a3.data.id))[0].after_data.forced_reason, 'cumulative_day');
+});
+
+test('anti-splitting: same recorder + same payee within 24 h adds up even across the day boundary', async () => {
+  const w = await setupWorld();
+  await ensureRate(w); await setTiers(w, 50, 500);
+  const ok = (await db.query(
+    `SELECT (NOW() - ((date_trunc('day', NOW() AT TIME ZONE $1) AT TIME ZONE $1) - interval '5 minutes')) < interval '23 hours' AS ok`, [await getTimezone()])).rows[0].ok;
+  if (!ok) return; // too close to the end of the company day to place a "yesterday, within 24 h" item
+  const r = await mkHead('pp');
+  const payee = `Payee ${uniq()}`;
+  const first = await expense(w, r.token, { amount: '30.00', payee });
+  assert.equal(first.data.status, 'recorded');
+  await db.query(`UPDATE finance_expenses SET created_at = (date_trunc('day', NOW() AT TIME ZONE $2) AT TIME ZONE $2) - interval '5 minutes' WHERE id = $1`, [first.data.id, await getTimezone()]);
+  const second = await expense(w, r.token, { amount: '25.00', payee: payee.toUpperCase() });
+  assert.deepEqual([second.data.status, second.data.forced_reason], ['pending_second', 'cumulative_payee']);
+  const other = await expense(w, r.token, { amount: '20.00', payee: `Different ${uniq()}` });
+  assert.equal(other.data.status, 'recorded', 'a different payee only meets the daily total');
+});
+
+test('admin tier: above it only an admin confirms, all admins are told, no self-confirm override, tiers are validated', async () => {
+  const w = await setupWorld();
+  await ensureRate(w); await setTiers(w, 50, 500);
+  const rec = await mkHead('at'); const oth = await mkHead('ato');
+  const admins = await adminIds();
+  const atTier = await expense(w, rec.token, { amount: '500.00' });
+  assert.deepEqual([atTier.data.status, atTier.data.requires_admin], ['pending_second', false], 'exactly the admin tier is still a head-level confirmation');
+  const over = await expense(w, rec.token, { amount: '500.01' });
+  assert.deepEqual([over.data.status, over.data.requires_admin], ['pending_second', true]);
+  const n = await notes('finance.expense_admin_required', over.data.id);
+  for (const id of admins) assert.ok(n.some((x) => x.recipient_id === id), 'every admin is notified');
+  assert.ok(!n.some((x) => x.recipient_id === oth.id || x.recipient_id === rec.id), 'heads are not');
+  assert.match(n[0].title, / \/ /);
+  assert.equal((await notes('finance.expense_awaiting_second', over.data.id)).length, 0);
+  // a head cannot give this confirmation, an admin can
+  const body = { amount: '500.01', currency: 'USD' };
+  assert.equal((await c2(oth.token, over.data.id, body)).body.error.code, 'ADMIN_REQUIRED');
+  const detail = (await api('GET', `/finance/expenses/${over.data.id}`, { token: oth.token })).data;
+  assert.equal(detail.can_second_confirm, false);
+  assert.equal((await api('GET', `/finance/expenses/${over.data.id}`, { token: w.tokens.admin })).data.can_second_confirm, true);
+  const ok = await c2(w.tokens.admin, over.data.id, body);
+  assert.equal(ok.status, 200, JSON.stringify(ok.body));
+  // an admin recorder cannot override-confirm above the tier; another admin must
+  const adm = await mkUser('atadm', 'admin');
+  const mine = await expense(w, adm.token, { amount: '700.00' });
+  assert.equal(mine.data.requires_admin, true);
+  assert.equal((await c2(adm.token, mine.data.id, { amount: '700.00', currency: 'USD', override_reason: 'I will confirm my own record' })).body.error.code, 'ADMIN_OVERRIDE_REFUSED');
+  assert.equal((await api('GET', `/finance/expenses/${mine.data.id}`, { token: adm.token })).data.can_override_confirm, false);
+  assert.equal((await c2(w.tokens.admin, mine.data.id, { amount: '700.00', currency: 'USD' })).status, 200);
+  // below the admin tier an admin recorder keeps the documented override
+  const mid = await expense(w, adm.token, { amount: '200.00' });
+  assert.equal((await c2(adm.token, mid.data.id, { amount: '200.00', currency: 'USD', override_reason: 'No other officer is available today' })).status, 200);
+  // settings
+  const put = (token, body) => api('PUT', '/finance/settings', { token, body });
+  assert.equal((await put(w.tokens.head, { admin_threshold_usd: 900 })).status, 403);
+  assert.equal((await put(w.tokens.admin, { admin_threshold_usd: 40 })).status, 400, 'admin tier below the first tier');
+  assert.equal((await put(w.tokens.admin, { dual_threshold_usd: 600 })).status, 400, 'first tier above the admin tier');
+  assert.equal((await put(w.tokens.admin, { admin_threshold_usd: -1 })).status, 400);
+  assert.equal((await put(w.tokens.admin, { admin_threshold_usd: '900' })).status, 400);
+  assert.equal((await put(w.tokens.admin, {})).status, 400);
+  assert.equal((await put(w.tokens.admin, { admin_threshold_usd: 900 })).status, 200);
+  assert.equal((await api('GET', '/finance/meta', { token: w.tokens.head })).data.admin_threshold_usd, 900);
+  const big = await expense(w, rec.token, { amount: '800.00' });
+  assert.equal(big.data.requires_admin, false, 'the tier is editable');
+  const a = (await db.query(`SELECT after_data FROM v2_audit_log WHERE action = 'finance.threshold_changed' ORDER BY id DESC LIMIT 1`)).rows[0].after_data;
+  assert.deepEqual([a.dual_threshold_usd, a.admin_threshold_usd], [50, 900]);
+  await setTiers(w, 50, 500);
+  // integrity accepts the legitimate flow
+  const bad = (await integrity.runIntegrityChecks()).violations.filter((v) => /^finance_/.test(v.check) && [over.data.id, mine.data.id, mid.data.id].includes(v.id));
+  assert.deepEqual(bad, []);
+});
+
+test('back-dating: older than 7 days is forced to a second confirmation, the cap is 90 days, closed-period flags and footnote', async () => {
+  const w = await setupWorld();
+  await ensureRate(w); await setTiers(w, 50, 500);
+  const t = w.tokens.head;
+  const seven = await expense(w, t, { amount: '3.00', expense_date: await daysAgo(7) });
+  assert.equal(seven.data.status, 'recorded'); assert.equal(seven.data.backdated, false);
+  const eight = await expense(w, t, { amount: '3.00', expense_date: await daysAgo(8) });
+  assert.deepEqual([eight.data.status, eight.data.forced_reason, eight.data.backdated], ['pending_second', 'backdated', true]);
+  assert.equal((await entriesOf('expense', eight.data.id)).length, 0);
+  assert.equal((await expense(w, t, { amount: '3.00', expense_date: await daysAgo(90) })).data.status, 'pending_second');
+  assert.equal((await expense(w, t, { amount: '3.00', expense_date: await daysAgo(91) })).status, 400);
+  assert.equal((await api('POST', '/finance/adjustments', { token: w.tokens.admin, body: { currency: 'USD', amount: 1, reason: 'a long enough reason', entry_date: await daysAgo(91) } })).status, 400);
+  // other income too
+  const inc = await api('POST', '/finance/other-income', { token: t, body: { amount: 3, currency: 'USD', payer: 'Old payer', reason: 'Late paperwork income', income_date: await daysAgo(30) } });
+  assert.deepEqual([inc.data.status, inc.data.forced_reason], ['pending_second', 'backdated']);
+  // confirm: the ledger keeps the BUSINESS date; the row is flagged as posted late
+  const bizDate = await daysAgo(40);
+  const old = await expense(w, t, { amount: '4.00', expense_date: bizDate });
+  assert.equal((await confirmWith(w, old.data.id, '4.00')).status, 200);
+  const en = (await entriesOf('expense', old.data.id))[0];
+  assert.equal(String(en.entry_date).slice(0, 10), bizDate);
+  const row = (await api('GET', `/finance/ledger?date_from=${bizDate}&date_to=${bizDate}&kind=expense&limit=100`, { token: w.tokens.admin })).data.find((r) => r.source_id === old.data.id);
+  assert.equal(row.posted_late, true);
+  const today0 = await today();
+  const fresh = await expense(w, t, { amount: '2.00' });
+  const todayRow = (await api('GET', `/finance/ledger?date_from=${today0}&date_to=${today0}&kind=expense&limit=100`, { token: w.tokens.admin })).data.find((r) => r.source_id === fresh.data.id);
+  assert.equal(todayRow.posted_late, false);
+  // closed period footnote: the period ended before the entry was posted
+  const rep = (await api('GET', `/finance/reports/finance?from=${ct.addDays(bizDate, -1)}&to=${ct.addDays(bizDate, 1)}&group=day`, { token: w.tokens.admin })).data;
+  assert.ok(rep.backdated_posted_after_period >= 1);
+  const csv = await (await fetch(`${BASE}/api/v2/finance/reports/finance/export.csv?from=${ct.addDays(bizDate, -1)}&to=${ct.addDays(bizDate, 1)}`, { headers: { Authorization: 'Bearer ' + w.tokens.admin } })).text();
+  assert.match(csv, /back-dated entries posted after period end/);
+  assert.match(csv, /not posted automatically/);
+  const cur = (await api('GET', `/finance/reports/finance?from=${today0}&to=${today0}`, { token: w.tokens.admin })).data;
+  assert.equal(cur.backdated_posted_after_period, 0, 'an open period has no late postings');
+  assert.match(cur.generated_at_local, /^\d{2} \w{3} \d{4}, \d{2}:\d{2}$/);
+  assert.ok(cur.timezone);
+  // integrity: a back-dated item recorded as final is reported
+  const cid = await category(w);
+  const sneaky = (await db.query(
+    `INSERT INTO finance_expenses (ref_number, category_id, amount, currency, amount_usd, payee, reason, expense_date, requires_second, threshold_usd, status, recorded_by, created_at)
+     VALUES ('EXPB-' || nextval('finance_expense_seq'), $1, 5, 'USD', 5, 'Tamper', 'tamper reason', CURRENT_DATE - 20, FALSE, 50, 'recorded', $2, NOW()) RETURNING id`, [cid, (await adminIds())[0]])).rows[0].id;
+  await db.query(`INSERT INTO finance_ledger_entries (entry_date, kind, currency, amount, source_type, source_id) VALUES (CURRENT_DATE - 20, 'expense', 'USD', -5, 'expense', $1)`, [sneaky]);
+  const vs = (await integrity.runIntegrityChecks()).violations.filter((v) => v.check === 'finance_movement' && v.id === sneaky);
+  assert.ok(vs.length === 1 && /back-dated/.test(vs[0].message), JSON.stringify(vs));
+  await db.query('ALTER TABLE finance_ledger_entries DISABLE TRIGGER trg_finance_ledger_append_only');
+  try { await db.query(`DELETE FROM finance_ledger_entries WHERE source_type = 'expense' AND source_id = $1`, [sneaky]); } finally { await db.query('ALTER TABLE finance_ledger_entries ENABLE TRIGGER trg_finance_ledger_append_only'); }
+  await db.query('DELETE FROM finance_expenses WHERE id = $1', [sneaky]);
+});
+
+test('duplicate guard and Idempotency-Key: double submits are refused or replayed, a new key states a second item', async () => {
+  const w = await setupWorld();
+  await ensureRate(w); await setTiers(w, 50, 500);
+  const r = await mkHead('dup');
+  const f = { amount: '12.34', payee: 'Dup Payee' };
+  const K1 = `key-${uniq()}-aaaa`; const K2 = `key-${uniq()}-bbbb`;
+  const first = await expense(w, r.token, f, undefined, { 'Idempotency-Key': K1 });
+  assert.equal(first.status, 201);
+  const replay = await expense(w, r.token, f, undefined, { 'Idempotency-Key': K1 });
+  assert.equal(replay.status, 200); assert.equal(replay.body.replay, true); assert.equal(replay.data.id, first.data.id);
+  assert.equal((await db.query(`SELECT COUNT(*)::int AS n FROM finance_expenses WHERE recorded_by = $1`, [r.id])).rows[0].n, 1);
+  assert.equal((await expense(w, r.token, f)).body.error.code, 'DUPLICATE_RECENT', 'same data without a key');
+  // a DIFFERENT key states a deliberate second identical item
+  const second = await expense(w, r.token, f, undefined, { 'Idempotency-Key': K2 });
+  assert.equal(second.status, 201); assert.notEqual(second.data.id, first.data.id);
+  assert.equal((await expense(w, r.token, f, undefined, { 'Idempotency-Key': 'short' })).status, 400, 'malformed key');
+  // after the window the same data is accepted again
+  await db.query(`UPDATE finance_expenses SET created_at = NOW() - interval '3 minutes' WHERE recorded_by = $1`, [r.id]);
+  assert.equal((await expense(w, r.token, f)).status, 201);
+  // other income: same guard
+  const body = { amount: 7, currency: 'USD', payer: 'Dup Payer', reason: 'Sale of old boxes', income_date: await today() };
+  assert.equal((await api('POST', '/finance/other-income', { token: r.token, body })).status, 201);
+  assert.equal((await api('POST', '/finance/other-income', { token: r.token, body })).body.error.code, 'DUPLICATE_RECENT');
+  // a replayed multipart upload leaves no stray file behind (the route removes it)
+  assert.equal((await db.query(`SELECT COUNT(*)::int AS n FROM finance_expense_attachments a JOIN finance_expenses e ON e.id = a.expense_id WHERE e.id = $1`, [first.data.id])).rows[0].n, 1);
+});
+
+test('negative-balance warning is non-blocking and flagged in the response', async () => {
+  const w = await setupWorld();
+  await ensureRate(w); await setTiers(w, 50, 500);
+  const huge = await expense(w, w.tokens.head, { amount: '9000000.00', payee: 'Huge Payee' });
+  assert.equal(huge.status, 201, 'the warning does not block');
+  assert.equal(huge.body.warnings[0].code, 'NEGATIVE_BALANCE'); assert.ok(huge.body.warnings[0].balance_after < 0);
+  const cover = await api('POST', '/finance/adjustments', { token: w.tokens.admin, body: { currency: 'USD', amount: 5000000, reason: 'Opening cash counted in the safe' } });
+  assert.equal(cover.status, 201);
+  const small = await expense(w, w.tokens.head, { amount: '3.33', payee: 'Small Payee' });
+  assert.deepEqual(small.body.warnings, []);
+  // the confirm response warns as well when the confirmation would overdraw
+  const big = await expense(w, w.tokens.head, { amount: '9000000.00', payee: 'Huge Payee Two' });
+  const ok = await confirmWith(w, big.data.id, '9000000.00', 'USD', true);
+  assert.equal(ok.status, 200);
+  assert.equal(ok.body.warnings[0].code, 'NEGATIVE_BALANCE');
+  // put the books back
+  await api('POST', '/finance/adjustments', { token: w.tokens.admin, body: { currency: 'USD', amount: 9000000, reason: 'Undo the test overdraft above' } });
+  await api('POST', `/finance/expenses/${huge.data.id}/void`, { token: w.tokens.admin, body: { reason: 'cleanup of the overdraft test' } });
+});
+
+test('adjustments above the admin tier notify every other admin (audited CRITICAL, flagged)', async () => {
+  const w = await setupWorld();
+  await ensureRate(w); await setTiers(w, 50, 500);
+  const other = await mkUser('adjadm2', 'admin');
+  const big = await api('POST', '/finance/adjustments', { token: w.tokens.admin, body: { currency: 'USD', amount: 600, reason: 'Counted extra cash in the safe' } });
+  assert.equal(big.status, 201);
+  const n = await notes('finance.adjustment_posted', big.data.id);
+  assert.ok(n.some((x) => x.recipient_id === other.id));
+  assert.match(n[0].title, /admin tier/);
+  assert.equal((await audit('finance.adjustment_posted', big.data.id))[0].after_data.above_admin_tier, true);
+  const small = await api('POST', '/finance/adjustments', { token: w.tokens.admin, body: { currency: 'USD', amount: -5, reason: 'Small rounding correction' } });
+  assert.equal((await audit('finance.adjustment_posted', small.data.id))[0].after_data.above_admin_tier, false);
+  assert.equal(classify('finance.adjustment_posted').severity, 'CRITICAL');
+});
+
+test('receipts: at most 10 per expense, downloads are audited and served sandboxed', async () => {
+  const w = await setupWorld();
+  await ensureRate(w); await setTiers(w, 50, 500);
+  const r = await mkHead('att');
+  const e = await expense(w, r.token, { amount: '5.00' });
+  assert.equal(e.status, 201);
+  for (let i = 1; i < 10; i++) assert.equal((await multipart(`/finance/expenses/${e.data.id}/attachments`, r.token, {}, { data: PNG, name: `r${i}.png`, type: 'image/png' })).status, 201, `receipt ${i + 1}`);
+  const over = await multipart(`/finance/expenses/${e.data.id}/attachments`, r.token, {}, { data: PNG, name: 'eleven.png', type: 'image/png' });
+  assert.equal(over.status, 409); assert.equal(over.body.error.code, 'TOO_MANY_ATTACHMENTS');
+  const d = (await api('GET', `/finance/expenses/${e.data.id}`, { token: r.token })).data;
+  assert.equal(d.attachments.length, 10);
+  const res = await fetch(`${BASE}/api/v2/finance/expenses/${e.data.id}/attachments/${d.attachments[0].id}/file`, { headers: { Authorization: 'Bearer ' + w.tokens.admin } });
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('content-security-policy'), "sandbox; default-src 'none'");
+  assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+  await res.arrayBuffer();
+  const a = await audit('finance.expense_receipt_downloaded', e.data.id);
+  assert.equal(a.length, 1); assert.equal(a[0].after_data.attachment_id, d.attachments[0].id);
+  assert.notEqual(classify('finance.expense_receipt_downloaded').category, 'Uncategorized');
+});
+
+test('CSV guard also covers newline, full-width and minus-sign starters; harmless text is untouched', async () => {
+  for (const v of ['\nx', '\tx', '\rx', '＝1+1', '＋1', '－1', '＠a', '\u22121', '  =1', '\u200b=1', '=1', '+1', '-1', '@a']) assert.equal(R.csvCell(v).startsWith('"\''), true, JSON.stringify(v));
+  for (const v of ['plain', 'a=b', ' hello', 'x-1', 'email@x.com', '3 - 2']) assert.equal(R.csvCell(v), `"${v}"`, JSON.stringify(v));
+  assert.equal(R.csvCell(-4.5), '"-4.5"');
+  assert.match(R.formatLocal(new Date('2026-12-14T21:30:00Z'), 'Africa/Mogadishu'), /^15 Dec 2026, 00:30$/);
+});
+
+test('monitor: split-payment pattern alerts admins once a week per subject; LIKE prune keeps look-alike kinds', async () => {
+  const w = await setupWorld();
+  await ensureRate(w); await setTiers(w, 50, 500);
+  const r = await mkHead('sp');
+  for (let i = 0; i < 5; i++) assert.equal((await expense(w, r.token, { amount: `4${i + 1}.00`, payee: `Chunk ${uniq()}` })).status, 201);
+  const payee = `Shared Payee ${uniq()}`;
+  for (let i = 0; i < 5; i++) assert.equal((await expense(w, (await mkHead('spp')).token, { amount: `4${i}.50`, payee })).status, 201);
+  const admins = await adminIds();
+  const tn = await today();
+  const first = await monitor.checkSplitPatterns(tn);
+  assert.ok(first.found.some((f) => f.kind === 'finance_split_rec_exp' && f.ref === r.id && f.n >= 5), 'by recorder');
+  assert.ok(first.found.some((f) => f.kind === 'finance_split_pay_exp' && f.n >= 5), 'by payee');
+  assert.ok(first.sent >= 2);
+  const n = await notes('finance.split_pattern', r.id);
+  for (const id of admins) assert.ok(n.some((x) => x.recipient_id === id));
+  assert.match(n[0].title, / \/ /);
+  const second = await monitor.checkSplitPatterns(tn);
+  assert.equal(second.sent, 0, 'deduped within the week');
+  // fewer than 5 items, or items outside 80%-100%, do not alert
+  const q = await mkHead('sq');
+  for (let i = 0; i < 4; i++) await expense(w, q.token, { amount: `4${i + 1}.00`, payee: `Few ${uniq()}` });
+  for (let i = 0; i < 5; i++) await expense(w, q.token, { amount: `3${i}.00`, payee: `Low ${uniq()}` });
+  assert.ok(!(await monitor.checkSplitPatterns(tn)).found.some((f) => f.kind === 'finance_split_rec_exp' && f.ref === q.id));
+  // LIKE: '_' is not a wildcard in the prune
+  await db.query(`DELETE FROM cashout_alerts_sent WHERE ref_id IN (999991, 999992)`);
+  await db.query(`INSERT INTO cashout_alerts_sent (kind, ref_id, for_date) VALUES ('financeXzz', 999991, CURRENT_DATE - 100), ('finance_zz', 999992, CURRENT_DATE - 100)`);
+  await monitor.checkOnce();
+  const left = (await db.query(`SELECT kind FROM cashout_alerts_sent WHERE ref_id IN (999991, 999992)`)).rows.map((x) => x.kind);
+  assert.deepEqual(left, ['financeXzz']);
+  await db.query(`DELETE FROM cashout_alerts_sent WHERE ref_id = 999991`);
+});
+
+test('monitor: an overdue item above the admin tier nags admins only', async () => {
+  const w = await setupWorld();
+  await ensureRate(w); await setTiers(w, 50, 500);
+  const rec = await mkHead('ov'); const oth = await mkHead('ovo');
+  const admins0 = await adminIds();
+  const e = await expense(w, rec.token, { amount: '900.00' });
+  await db.query(`UPDATE finance_expenses SET created_at = NOW() - interval '30 hours' WHERE id = $1`, [e.data.id]);
+  await monitor.checkOnce();
+  const n = await notes('finance.expense_second_overdue', e.data.id);
+  assert.ok(n.length >= 1 && !n.some((x) => x.recipient_id === oth.id || x.recipient_id === rec.id));
+  assert.ok(n.some((x) => x.recipient_id === (admins0[0] || 0)));
+});
+
+test('legacy cashouts: only a COUNTED breakdown carries per-currency amounts; integrity uses the same rule', async () => {
+  const w = await setupWorld();
+  await ensureRate(w);
+  const counted = { mode: 'counted', totals: { USD: { actual: 4 }, SLSH: { actual: 15000 } } };
+  assert.deepEqual(L.cashoutIncomeLines({ breakdown: counted, actual_amount: '99' }), { USD: 4, SLSH: 15000, legacy: false });
+  const expectedOnly = { mode: 'expected_only', totals: { USD: { actual: 99 }, SLSH: { actual: 5 } } };
+  assert.deepEqual(L.cashoutIncomeLines({ breakdown: expectedOnly, actual_amount: '7' }), { USD: 7, SLSH: 0, legacy: true });
+  assert.deepEqual(L.cashoutIncomeLines({ breakdown: {}, actual_amount: '7' }), { USD: 7, SLSH: 0, legacy: true });
+  // the SQL in the integrity check follows the same rule: flip a real cashout to expected_only
+  const a = await approvedLevel2(w, { usd: 8, slsh: 30000 });
+  const flag = async () => (await integrity.runIntegrityChecks()).violations.filter((v) => v.check === 'finance_cashout_income' && v.id === a.id);
+  assert.deepEqual(await flag(), []);
+  await db.query(`ALTER TABLE cashouts DISABLE TRIGGER USER`);
+  try {
+    await db.query(`UPDATE cashouts SET breakdown = jsonb_set(breakdown, '{mode}', '"expected_only"') WHERE id = $1`, [a.id]);
+    assert.ok((await flag()).length >= 1, 'a non-counted breakdown is legacy: the SLSH ledger entry no longer matches');
+  } finally {
+    await db.query(`UPDATE cashouts SET breakdown = jsonb_set(breakdown, '{mode}', '"counted"') WHERE id = $1`, [a.id]);
+    await db.query(`ALTER TABLE cashouts ENABLE TRIGGER USER`);
+  }
+  assert.deepEqual(await flag(), []);
+  // legacy entries are labelled in the ledger memo
+  const memo = (await entriesOf('cashout', a.id))[0].memo;
+  assert.ok(!/legacy/.test(memo));
+});
+
