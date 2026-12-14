@@ -37,6 +37,31 @@ const PAYMENT_REJECT_KEYS = {
   WRITTEN_OFF: 'cm.rejected.writtenOff',
 };
 
+// Collector-registered customers (phase 5): same single translation layer.
+// A terminal refusal says why (from the server's machine code, never its text).
+const CUSTOMER_REJECT_KEYS = {
+  DUPLICATE_CUSTOMER: 'cr.err.duplicate',
+  DUPLICATE: 'cr.err.door',
+  DR7_BLOCK: 'cr.err.dr7',
+  NOT_YOUR_SUBZONE: 'cr.err.subzone',
+  SUBZONE_REQUIRED: 'cr.form.subzoneChoose',
+  NO_SUBZONE: 'cr.err.notReady',
+  NO_COLLECTOR_PROFILE: 'cr.err.notReady',
+  VALIDATION: 'cr.err.validation',
+};
+export function customerErrorKey(code) {
+  return CUSTOMER_REJECT_KEYS[code] || (code === 'NO_APPROVER' ? 'cr.err.noApprover' : code === 'RATE_LIMITED' ? 'cr.err.rateLimit' : 'cr.err.generic');
+}
+export function customerOutcomeMessage(entry) {
+  const o = entry.last_outcome || entry.sync_state;
+  if (o === 'accepted' || o === 'already_applied') return { key: 'cr.outcome.sent', text: 'Sent for approval', tone: 'success' };
+  if (o === 'rejected_invalid_state') return { key: customerErrorKey(entry.last_code), text: 'Not accepted', tone: 'danger' };
+  if (o === 'technical_error' && entry.last_code === 'NO_APPROVER') return { key: 'cr.outcome.noApprover', text: 'Waiting for an approver', tone: 'warning' };
+  if (o === 'technical_error' && entry.last_code === 'RATE_LIMITED') return { key: 'cr.outcome.rateLimited', text: 'Daily limit reached', tone: 'warning' };
+  if (o === 'technical_error') return { key: 'cr.outcome.retry', text: 'Not sent yet', tone: 'info' };
+  return { key: 'cr.outcome.queued', text: 'Queued', tone: 'info' };
+}
+
 export function paymentOutcomeMessage(entry) {
   const o = entry.last_outcome || entry.sync_state;
   if (o === 'rejected_invalid_state' || o === 'rejected_stale') {

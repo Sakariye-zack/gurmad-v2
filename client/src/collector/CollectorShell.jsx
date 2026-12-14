@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
-import { Home, ClipboardList, RefreshCw, ShieldAlert, LogOut } from 'lucide-react';
+import { Home, ClipboardList, RefreshCw, ShieldAlert, LogOut, UserPlus } from 'lucide-react';
 import { useSyncQueueContext } from './SyncQueueContext.jsx';
 import { useAuth } from '../auth/AuthContext.jsx';
 import CompanyLogo from '../components/CompanyLogo.jsx';
@@ -169,6 +169,7 @@ export default function CollectorShell() {
       }}>
         <NavTab to="/collector" icon={Home} label={t('collector.nav.home')} end />
         <NavTab to="/collector/assignments" icon={ClipboardList} label={t('collector.nav.assignments')} />
+        <NavTab to="/collector/customers" icon={UserPlus} label={t('cr.nav.customers')} />
         <NavTab to="/collector/sync" icon={RefreshCw} label={t('collector.nav.sync')} badge={activeCount} />
         <NavTab to="/collector/account" icon={ShieldAlert} label={t('collector.nav.account')} />
       </nav>
@@ -180,7 +181,7 @@ function NavTab({ to, icon: Icon, label, end, badge }) {
   return (
     <NavLink to={to} end={end} style={({ isActive }) => ({
       display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '4px',
-      padding: '8px 20px', minWidth: '64px', minHeight: '44px', textDecoration: 'none',
+      padding: '8px 8px', minWidth: '56px', minHeight: '44px', textDecoration: 'none',
       color: isActive ? 'var(--brand-ink)' : 'var(--text-muted)', fontWeight: 700, fontSize: '11px', position: 'relative',
     })}>
       <div style={{ position: 'relative' }}>

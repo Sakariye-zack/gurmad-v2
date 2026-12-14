@@ -6,7 +6,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiClient } from '../../lib/apiClient.js';
 import {
-  addQueueEntry, getAllQueueEntries, removeQueueEntry, updateQueueEntryOutcome, updateQueueEntryFields, clearOrphanedEntries, isSettledPayment,
+  addQueueEntry, getAllQueueEntries, removeQueueEntry, updateQueueEntryOutcome, updateQueueEntryFields, clearOrphanedEntries, isSettledPayment, isSettledCustomer,
 } from '../lib/collectorStore.js';
 import { currentKeyOwnerId } from '../lib/collectorCrypto.js';
 
@@ -119,6 +119,31 @@ export function useSyncQueue({ onRequiresReauth, onStaleOrInvalid } = {}) {
     return entry.action_uuid;
   }, [reloadFromStore]);
 
+  // Collector-registered customers (phase 5): queue one 'customer.register'
+  // action in the same encrypted queue and try to send it at once when online.
+  // Resolves with the entry as the server left it (accepted / refused with a
+  // code / still waiting), so the form can say 'Sent for approval', show the
+  // refusal, or 'Saved on this phone'. customer: { name, phone, alternate_phone,
+  // door_number, address_line, notes, business_name, lat, lng, route_id }.
+  const queueCustomer = useCallback(async (customer) => {
+    const entry = {
+      ...customer,
+      action_uuid: makeUuid(),
+      captured_at: new Date().toISOString(),
+      owner_id: currentKeyOwnerId(),
+      action_type: 'customer.register',
+      sync_state: 'captured',
+      last_outcome: null,
+      last_code: null,
+      receipt: null,
+    };
+    await addQueueEntry(entry);
+    await reloadFromStore();
+    if (navigator.onLine) await trySyncRef.current?.();
+    const { entries: latest } = await getAllQueueEntries();
+    return latest.find((e) => e.action_uuid === entry.action_uuid) || entry;
+  }, [reloadFromStore]);
+
   // Decode a base64 string back into a Blob for the multipart upload —
   // the inverse of what CollectionActionScreen.jsx encodes from the
   // canvas capture.
@@ -166,7 +191,20 @@ export function useSyncQueue({ onRequiresReauth, onStaleOrInvalid } = {}) {
     if (toSend.length === 0) return;
     setSyncing(true);
     try {
-      const actions = toSend.map((e) => (e.action_type === 'payment.record' ? {
+      const actions = toSend.map((e) => (e.action_type === 'customer.register' ? {
+        action_uuid: e.action_uuid,
+        action_type: e.action_type,
+        captured_at: e.captured_at,
+        name: e.name,
+        phone: e.phone,
+        door_number: e.door_number,
+        address_line: e.address_line,
+        ...(e.alternate_phone ? { alternate_phone: e.alternate_phone } : {}),
+        ...(e.business_name ? { business_name: e.business_name } : {}),
+        ...(e.notes ? { notes: e.notes } : {}),
+        ...(e.route_id ? { route_id: e.route_id } : {}),
+        ...(Number.isFinite(e.lat) && Number.isFinite(e.lng) ? { lat: e.lat, lng: e.lng } : {}),
+      } : e.action_type === 'payment.record' ? {
         action_uuid: e.action_uuid,
         action_type: e.action_type,
         invoice_id: e.invoice_id ?? null,
@@ -193,7 +231,7 @@ export function useSyncQueue({ onRequiresReauth, onStaleOrInvalid } = {}) {
       const res = await apiClient.post('/v2/collection-sync/replay', { actions });
       for (const result of res.results) {
         const sent = toSend.find((e) => e.action_uuid === result.action_uuid);
-        if (sent && sent.action_type === 'payment.record') {
+        if (sent && (sent.action_type === 'payment.record' || sent.action_type === 'customer.register')) {
           // A payment's terminal outcome keeps the server's receipt (accepted /
           // already applied) or its rejection code; it never triggers the
           // visit-list navigation below. technical_error (incl. RATE_LIMITED)
@@ -291,7 +329,7 @@ export function useSyncQueue({ onRequiresReauth, onStaleOrInvalid } = {}) {
   // (recorded, or rejected and kept as unapplied) — never before.
   const dismissTerminalEntry = useCallback(async (action_uuid) => {
     const entry = entries.find((e) => e.action_uuid === action_uuid);
-    if (entry && !isSettledPayment(entry)) return false;
+    if (entry && (!isSettledPayment(entry) || !isSettledCustomer(entry))) return false;
     await removeQueueEntry(action_uuid);
     await reloadFromStore();
     return true;
@@ -305,9 +343,10 @@ export function useSyncQueue({ onRequiresReauth, onStaleOrInvalid } = {}) {
     const { entries: e, orphanedPayments: op } = await getAllQueueEntries();
     const me = currentKeyOwnerId();
     const mine = e.filter((x) => x.action_type === 'payment.record' && !isSettledPayment(x));
+    const customers = e.filter((x) => x.action_type === 'customer.register' && !isSettledCustomer(x)).length;
     const unreadable = op.filter((x) => x.owner === me).length;
     await reloadFromStore();
-    return { entries: mine, unreadable };
+    return { entries: mine, unreadable, customers };
   }, [reloadFromStore]);
 
   const dismissOrphaned = useCallback(async () => {
@@ -319,7 +358,7 @@ export function useSyncQueue({ onRequiresReauth, onStaleOrInvalid } = {}) {
     || (e.action_type === 'payment.record' && !isSettledPayment(e))).length;
 
   return {
-    entries, orphanedCount, orphanedPayments, syncing, activeCount, captureAction, queuePayment, trySync,
+    entries, orphanedCount, orphanedPayments, syncing, activeCount, captureAction, queuePayment, queueCustomer, trySync,
     dismissTerminalEntry, dismissOrphaned, reloadFromStore, unsyncedPaymentsForLogout,
   };
 }

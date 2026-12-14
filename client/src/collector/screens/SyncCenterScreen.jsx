@@ -3,7 +3,7 @@ import { RefreshCw, X } from 'lucide-react';
 import { PageHeader, Button, EmptyState } from '../../components/ui/index.js';
 import { useSyncQueueContext } from '../SyncQueueContext.jsx';
 import { useNavigate } from 'react-router-dom';
-import { outcomeMessage, paymentOutcomeMessage } from '../lib/outcomeMessages.js';
+import { outcomeMessage, paymentOutcomeMessage, customerOutcomeMessage } from '../lib/outcomeMessages.js';
 import { fmtAmount, DISPLAY_METHOD_KEYS } from '../lib/money.js';
 import { isSettledPayment } from '../lib/collectorStore.js';
 import { useI18n } from '../../i18n/I18nContext.jsx';
@@ -32,6 +32,25 @@ export default function SyncCenterScreen() {
         entries.map((e) => {
           const isTerminal = e.sync_state === 'synced_terminal' && TERMINAL_OUTCOMES.has(e.last_outcome);
           const isPayment = e.action_type === 'payment.record';
+          if (e.action_type === 'customer.register') {
+            const cmsg = customerOutcomeMessage(e);
+            return (
+              <div key={e.action_uuid} style={{
+                display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '14px',
+                marginBottom: '8px', borderRadius: 'var(--radius-md)', border: '1px solid var(--border)', background: 'var(--surface)',
+              }}>
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ fontWeight: 700, fontSize: '14px' }}>{t('cr.sync.entry')} · {e.name}</div>
+                  <div style={{ fontSize: '13px', color: `var(--${cmsg.tone})`, marginTop: '2px', fontWeight: 600 }}>{t(cmsg.key, cmsg.text)}</div>
+                </div>
+                {isTerminal && (
+                  <button onClick={() => dismissTerminalEntry(e.action_uuid)} aria-label={t('common.dismiss')} style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-muted)', minWidth: '44px', minHeight: '44px' }}>
+                    <X size={18} />
+                  </button>
+                )}
+              </div>
+            );
+          }
           const msg = isPayment ? paymentOutcomeMessage(e) : outcomeMessage(e.last_outcome || e.sync_state);
           if (isPayment) {
             return (
