@@ -248,6 +248,7 @@ runMigrations()
       require('./lib/cashoutMonitor').startMonitor();
       require('./lib/moneyIntegrity').startMonitor();
       require('./lib/financeMonitor').startMonitor();
+      require('./lib/complaintsEscalation').startMonitor();
       // Approved level-2 cashouts that predate the ledger (idempotent, no-op when none).
       require('./lib/financeLedger').backfillCashoutIncome().catch((e) => console.error('finance ledger backfill failed:', e && e.message));
       // Pending portal ZAAD attempts left over from a crash/restart -> unknown + admin alert.

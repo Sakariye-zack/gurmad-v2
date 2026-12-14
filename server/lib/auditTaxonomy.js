@@ -166,6 +166,9 @@ const TAXONOMY = {
 
   // Complaints
   complaint_attachment_uploaded: { category: 'Complaints', severity: 'INFO' },
+  'complaint.escalated':  { category: 'Complaints', severity: 'WARNING' },
+  'complaint.returned':   { category: 'Complaints', severity: 'INFO' },
+  'complaint.note_added': { category: 'Complaints', severity: 'INFO' },
 
   // Reporting
   'report.export':                { category: 'Reporting', severity: 'INFO' },
