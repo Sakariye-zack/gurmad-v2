@@ -37,6 +37,7 @@ import { HANDOVER } from './handover.js';
 import { FINANCE2 } from './finance2.js';
 import { FINANCE3 } from './finance3.js';
 import { CUSTOMER_REG } from './customerReg.js';
+import { COMPLAINTS_AUDIT } from './complaintsAudit.js';
 
 export const TRANSLATIONS = {
   ...COMMON,
@@ -66,6 +67,7 @@ export const TRANSLATIONS = {
   ...FINANCE2,
   ...FINANCE3,
   ...CUSTOMER_REG,
+  ...COMPLAINTS_AUDIT,
   // Sidebar — top-level + group names
   'nav.dashboard': { en: 'Dashboard', so: 'Guriga' },
   'nav.group.operations': { en: 'Operations', so: 'Hawlaha' },

@@ -6,7 +6,8 @@ import PortalPageHeader from '../../components/PortalPageHeader.jsx';
 import { portalApiClient } from '../../apiClient.js';
 import { useI18n } from '../../../i18n/I18nContext.jsx';
 
-const STATUS_MAP = { pending: 'warning', in_progress: 'info', resolved: 'success', closed: 'info' };
+// 'under_review' is what the customer is told while the complaint is with the manager (server-mapped from the internal 'escalated').
+const STATUS_MAP = { pending: 'warning', in_progress: 'info', under_review: 'info', resolved: 'success', closed: 'info' };
 
 export default function PortalComplaints() {
   const navigate = useNavigate();
