@@ -8,6 +8,7 @@ import { useCurrentZone } from '../hooks/useCurrentZone.js';
 import { useDashboardSummary, useOperationsToday, useSetupHealth } from '../hooks/useDashboard.js';
 import { useI18n } from '../i18n/I18nContext.jsx';
 import MoneyIntegrityCard from './MoneyIntegrityCard.jsx';
+import DashboardFinanceCards from './finance/DashboardFinanceCards.jsx';
 
 // Trends charts: their own lazy chunk, fetched only once the section is
 // near the viewport, so the Dashboard's first paint is unchanged.
@@ -343,6 +344,8 @@ function FullDashboard({ summary, navigate, role }) {
         <StatCard label={t('status.pending')} value={e.pending ?? 0} icon={Clock} onClick={() => navigate('/reports?tab=history&status=pending')} />
         <StatCard label={t('dash.outstanding_balance')} value={`$${(rev.outstanding || 0).toFixed(2)}`} accent="var(--warning)" onClick={() => navigate('/financial/invoices?status=unpaid')} />
       </div>
+
+      <RoleGate roles={['admin']}><DashboardFinanceCards /></RoleGate>
 
       {TRENDS_ROLES.includes(role) && <LazyTrends role={role} />}
 
