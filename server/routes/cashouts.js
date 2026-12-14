@@ -777,6 +777,10 @@ router.get('/level1-subjects', authenticateToken, requireRole(...LEVEL1_CREATE_R
   }
 });
 
+// Phase 6: the leader's read-only audit of one collector (collections,
+// reconciliation, debts, customers, shortages, flags, CSV) — see routes/leaderAudit.js.
+router.use('/my-collectors/:collectorId/audit', require('./leaderAudit'));
+
 // GET /my-collectors?date_from&date_to — the cashier's "My collectors"
 // page (lib/myCollectors.js): per collector of HIS scope, read-only. An
 // admin passes cashier_user_id to see one cashier's view. No write power.
