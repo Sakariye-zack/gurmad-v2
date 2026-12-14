@@ -12,6 +12,7 @@ const { toCsv } = require('../lib/csvImportExport'); // toCsv applies csvFormula
 const { validateDr7ForCollector } = require('../lib/collectionValidation');
 const { nationalDigits, formatPhoneLocal } = require('../lib/phone');
 const { hierarchyParts } = require('../lib/hierarchy');
+const registration = require('../lib/customerRegistration');
 
 const router = express.Router();
 
@@ -365,10 +366,19 @@ async function buildCustomerQuery(req, mode) {
   // 'suspended' are the strict filters used by the redesigned list.
   const status = q.status;
   if (status === 'archived') where.push(`c.status = 'archived'`);
-  else if (status === 'all') { /* no filter */ }
+  // 'all' = every approved customer (archived included); collector registrations that are
+  // not approved are only reachable through status=pending / rejected, inside the approval scope.
+  else if (status === 'all') where.push(`c.status NOT IN ('pending', 'rejected')`);
   else if (status === 'active_only') where.push(`c.status = 'active'`);
   else if (status === 'suspended') where.push(`c.status = 'suspended'`);
-  else where.push(`c.status != 'archived'`);
+  // Collector registrations awaiting a decision (or declined) never show in
+  // the normal list; they are reached with these filters, and only inside the
+  // caller's approval scope (admin: all, gudoomiye: district, cashier: his Sub Zones).
+  else if (status === 'pending' || status === 'rejected') {
+    where.push(`c.status = '${status}'`);
+    where.push(registration.scopeCondition(await registration.resolveApproverScope(req.user), params));
+  }
+  else where.push(`c.status NOT IN ('archived', 'pending', 'rejected')`);
 
   if (q.customer_type) {
     if (!VALID_TYPES.includes(q.customer_type)) return qerr(400, 'Invalid customer_type filter.');
@@ -953,7 +963,10 @@ router.get('/:id/collection-history', authenticateToken, requireRole(...COLLECTI
 // `db` for the INSERT so a caller can run it inside its own transaction
 // (the caller owns BEGIN/COMMIT and the audit write in that case).
 // Returns { customer } or { status, body }.
-async function createCustomer(user, body, db = null) {
+// opts (collector registration only): { status, registeredVia, clientActionUuid }
+// — a collector-registered customer is inserted as 'pending'. Every other
+// caller gets the unchanged defaults: active, registered via staff.
+async function createCustomer(user, body, db = null, opts = {}) {
   const { errors, data } = validateCustomerInput(body || {}, { partial: false });
   if (errors.length) return { status: 400, body: { error: { message: errors.join(' '), code: 'VALIDATION' } } };
 
@@ -986,8 +999,9 @@ async function createCustomer(user, body, db = null) {
       `INSERT INTO customers
         (customer_number, customer_type, name, business_name, phone, alternate_phone, whatsapp, email,
          address_line, zone_id, sub_zone, lat, lng, commercial_shift, collection_frequency, collection_mode,
-         fee, notes, registered_by, group_id, route_id, door_number, billing_type, fee_currency, work_days)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25)
+         fee, notes, registered_by, group_id, route_id, door_number, billing_type, fee_currency, work_days,
+         status, registered_via, client_action_uuid)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28)
        RETURNING *`,
       [customerNumber, data.customer_type, data.name, data.business_name ?? null, data.phone,
        data.alternate_phone ?? null, data.whatsapp ?? null, data.email ?? null, data.address_line ?? null,
@@ -996,7 +1010,8 @@ async function createCustomer(user, body, db = null) {
        user.id, data.group_id ?? null, data.route_id ?? null, door.value,
        // Houses are billed once a month; businesses per working day.
        data.billing_type ?? (data.customer_type === 'commercial' ? 'daily' : 'monthly'),
-       data.fee_currency ?? 'USD', data.work_days ?? null]
+       data.fee_currency ?? 'USD', data.work_days ?? null,
+       opts.status ?? 'active', opts.registeredVia ?? 'staff', opts.clientActionUuid ?? null]
     );
     if (ownTx) await client.query('COMMIT');
     else await client.query('RELEASE SAVEPOINT create_customer');
@@ -1210,6 +1225,10 @@ router.put('/:id/status', authenticateToken, requireRole('admin', 'gudoomiye'), 
     if (!(await assertZoneWritable(req.user, current.zone_id))) {
       return res.status(403).json({ error: { message: 'You do not have access to this customer.', code: 'FORBIDDEN' } });
     }
+    // A collector registration only leaves pending / rejected through the approval endpoints.
+    if (registration.UNAPPROVED_STATUSES.includes(current.status)) {
+      return res.status(409).json({ error: { message: 'This customer is a collector registration: approve or reject it from Pending customers.', code: 'PENDING_APPROVAL' } });
+    }
 
     // F3 debt suspension: a status set here is a manual decision. Leaving
     // 'suspended' clears the suspension fields; a fresh manual suspension is
@@ -1242,4 +1261,5 @@ router.put('/:id/status', authenticateToken, requireRole('admin', 'gudoomiye'), 
 
 module.exports = router;
 module.exports.createCustomer = createCustomer;
+module.exports.validateCustomerInput = validateCustomerInput;
 module.exports.resolveUserZoneId = resolveUserZoneId;

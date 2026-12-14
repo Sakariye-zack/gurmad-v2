@@ -17,6 +17,7 @@ const { authenticateToken, requireRole } = require('../middleware/auth');
 const { createStaffNotification, logNotificationFailure } = require('../lib/staffNotifications');
 const { createCustomer, resolveUserZoneId } = require('./customers');
 const { issueActivationCode } = require('../lib/portalActivation');
+const { sqlCanonicalPhone } = require('../lib/phone');
 
 const router = express.Router();
 
@@ -51,7 +52,7 @@ function normaliseSomalilandPhone(raw) {
   return { canonical, local: '0' + canonical.slice(3) };
 }
 // SQL expression: canonical form of a stored phone column.
-const SQL_CANON = (col) => `('252' || regexp_replace(regexp_replace(regexp_replace(COALESCE(${col},''), '\\D', '', 'g'), '^252', ''), '^0', ''))`;
+const SQL_CANON = sqlCanonicalPhone;
 
 function parseStrictId(raw) {
   if (!/^\d+$/.test(String(raw ?? ''))) return null;

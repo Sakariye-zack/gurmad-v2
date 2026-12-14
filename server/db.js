@@ -2199,6 +2199,7 @@ async function runMigrations() {
   await runCashoutLevel1Migrations();
   await runCashoutLevel2Migrations();
   await runFinanceLedgerMigrations();
+  await runCustomerRegistrationMigrations();
 }
 
 // ============================================================
@@ -2445,6 +2446,56 @@ async function runFinanceLedgerMigrations() {
   await pool.query(`DROP TRIGGER IF EXISTS trg_finance_ledger_append_only ON finance_ledger_entries;`);
   await pool.query(`CREATE TRIGGER trg_finance_ledger_append_only BEFORE UPDATE OR DELETE ON finance_ledger_entries
     FOR EACH ROW EXECUTE FUNCTION finance_ledger_append_only();`);
+}
+
+
+// ============================================================
+// Collector money chain, phase 5 — collector-registered customers.
+// Additive and idempotent. customers.status gains 'pending' (registered in the
+// field by a collector, awaiting the Cashier / Group leader's approval) and
+// 'rejected' (declined; kept for the audit trail, never deleted).
+// Everything that bills, lists, maps or collects keys on status = 'active',
+// so a pending / rejected customer is invisible to money and service until
+// approved. registered_via records the origin; client_action_uuid is the
+// offline action uuid (UNIQUE per registering user — a replay can never
+// create a second customer).
+// ============================================================
+async function runCustomerRegistrationMigrations() {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('SELECT pg_advisory_xact_lock(7405001)');
+    await client.query(`ALTER TABLE customers ADD COLUMN IF NOT EXISTS approved_by INTEGER REFERENCES v2_users(id) ON DELETE SET NULL;`);
+    await client.query(`ALTER TABLE customers ADD COLUMN IF NOT EXISTS approved_at TIMESTAMP;`);
+    await client.query(`ALTER TABLE customers ADD COLUMN IF NOT EXISTS rejected_by INTEGER REFERENCES v2_users(id) ON DELETE SET NULL;`);
+    await client.query(`ALTER TABLE customers ADD COLUMN IF NOT EXISTS rejected_at TIMESTAMP;`);
+    await client.query(`ALTER TABLE customers ADD COLUMN IF NOT EXISTS rejection_reason TEXT;`);
+    await client.query(`ALTER TABLE customers ADD COLUMN IF NOT EXISTS registered_via VARCHAR(20) NOT NULL DEFAULT 'staff';`);
+    await client.query(`ALTER TABLE customers ADD COLUMN IF NOT EXISTS client_action_uuid UUID;`);
+    // Replace the status CHECK only when it does not yet allow 'pending'
+    // (the constraint is the column's inline one: customers_status_check).
+    const defs = (await client.query(
+      `SELECT conname, pg_get_constraintdef(oid) AS def FROM pg_constraint
+       WHERE conrelid = 'customers'::regclass AND contype = 'c' AND pg_get_constraintdef(oid) LIKE '%archived%'`)).rows;
+    const current = defs.find((d) => /status/.test(d.def));
+    if (!current || !/pending/.test(current.def) || !/rejected/.test(current.def)) {
+      if (current) await client.query(`ALTER TABLE customers DROP CONSTRAINT IF EXISTS "${String(current.conname).replace(/"/g, '""')}"`);
+      await client.query(`ALTER TABLE customers DROP CONSTRAINT IF EXISTS customers_status_check`);
+      await client.query(`ALTER TABLE customers ADD CONSTRAINT customers_status_check CHECK (status IN ('active', 'suspended', 'archived', 'pending', 'rejected'))`);
+    }
+    const hasVia = (await client.query(`SELECT 1 FROM pg_constraint WHERE conrelid = 'customers'::regclass AND conname = 'customers_registered_via_check'`)).rows.length > 0;
+    if (!hasVia) await client.query(`ALTER TABLE customers ADD CONSTRAINT customers_registered_via_check CHECK (registered_via IN ('staff', 'collector', 'portal', 'import'))`);
+    await client.query('COMMIT');
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+  await pool.query(`CREATE UNIQUE INDEX IF NOT EXISTS uq_customers_client_action ON customers(registered_by, client_action_uuid) WHERE client_action_uuid IS NOT NULL;`);
+  // The approvers' queue and the collector's own list.
+  await pool.query(`CREATE INDEX IF NOT EXISTS idx_customers_pending ON customers(route_id, created_at) WHERE status = 'pending';`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS idx_customers_registered_by ON customers(registered_by, created_at DESC) WHERE registered_via = 'collector';`);
 }
 
 // ============================================================

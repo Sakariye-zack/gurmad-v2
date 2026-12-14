@@ -140,6 +140,8 @@ app.get('/api/v2/health', async (req, res) => {
   }
 });
 app.use('/api/v2/zones', zonesRouter);
+// Collector-registered customers: /pending, /:id/approve, /:id/reject (before the generic /:id routes).
+app.use('/api/v2/customers', require('./routes/customerRegistration'));
 app.use('/api/v2/customers', customersRouter);
 app.use('/api/v2/employees', employeesRouter);
 app.use('/api/v2/trucks', trucksRouter);

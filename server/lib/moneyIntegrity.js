@@ -354,6 +354,35 @@ async function checkConversionLinks(db) {
   }));
 }
 
+// (6b) Collector-registered customers (phase 5): a pending / rejected customer
+// must have NO invoice, debt, payment or open list membership (nothing is
+// generated until approval), and an ACTIVE customer a collector registered
+// must carry the approver (approved_by).
+async function checkCustomerRegistration(db) {
+  const out = [];
+  const unapproved = await db.query(
+    `SELECT c.id, c.customer_number, c.status,
+            EXISTS (SELECT 1 FROM invoices i WHERE i.customer_id = c.id) AS has_invoice,
+            EXISTS (SELECT 1 FROM debts d WHERE d.customer_id = c.id) AS has_debt,
+            EXISTS (SELECT 1 FROM payments p JOIN invoices i ON i.id = p.invoice_id WHERE i.customer_id = c.id) AS has_payment,
+            EXISTS (SELECT 1 FROM batch_customers bc WHERE bc.customer_id = c.id) AS on_list
+     FROM customers c WHERE c.status IN ('pending', 'rejected')
+       AND (EXISTS (SELECT 1 FROM invoices i WHERE i.customer_id = c.id)
+         OR EXISTS (SELECT 1 FROM debts d WHERE d.customer_id = c.id)
+         OR EXISTS (SELECT 1 FROM batch_customers bc WHERE bc.customer_id = c.id))
+     ORDER BY c.id LIMIT ${MAX_PER_CHECK}`);
+  for (const x of unapproved.rows) {
+    const what = [x.has_invoice && 'an invoice', x.has_debt && 'a debt', x.has_payment && 'a payment', x.on_list && 'a collection list entry'].filter(Boolean).join(', ');
+    out.push({ check: 'customer_registration', entity: 'customer', id: x.id, link: '/customers', message: `Customer ${x.customer_number} is ${x.status} (not approved) but has ${what}.`, data: { status: x.status } });
+  }
+  const noApprover = await db.query(
+    `SELECT id, customer_number FROM customers WHERE registered_via = 'collector' AND status IN ('active', 'suspended') AND approved_by IS NULL ORDER BY id LIMIT ${MAX_PER_CHECK}`);
+  for (const x of noApprover.rows) {
+    out.push({ check: 'customer_registration', entity: 'customer', id: x.id, link: '/customers', message: `Customer ${x.customer_number} was registered by a collector and is active, but nobody approved it.`, data: { reason: 'approved_by_missing' } });
+  }
+  return out;
+}
+
 // (7) ZAAD attempts not resolved: 'pending' for more than 10 minutes, or an
 // 'unknown' / 'reconciliation_required' outcome nobody has resolved.
 async function checkZaadAttempts(db) {
@@ -519,6 +548,7 @@ const CHECKS = [
   ['zaad_stuck', checkZaadAttempts],
   ['deposit_excess', checkDeposits],
   ['finance_ledger', checkFinanceLedger],
+  ['customer_registration', checkCustomerRegistration],
 ];
 
 function violationKey(v) { return `${v.check}:${v.entity}:${v.id}`; }
@@ -609,5 +639,5 @@ function startMonitor() {
 
 module.exports = {
   runIntegrityChecks, runAndStore, latestStored, checkAndNotify, startMonitor, hashViolations, violationKey,
-  checkPaymentTargets, checkInvoices, checkAutoDebts, checkStandaloneDebts, checkCashouts, checkHandovers, checkLevel2, checkConversionLinks, checkZaadAttempts, checkDeposits, checkFinanceLedger,
+  checkPaymentTargets, checkInvoices, checkAutoDebts, checkStandaloneDebts, checkCashouts, checkHandovers, checkLevel2, checkConversionLinks, checkZaadAttempts, checkDeposits, checkFinanceLedger, checkCustomerRegistration,
 };

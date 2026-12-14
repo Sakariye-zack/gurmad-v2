@@ -440,8 +440,9 @@ router.post('/followups', authenticateToken, requireRole(...VIEW_ROLES), async (
       if (customerId !== null && customerId !== debt.customer_id) return bad(res, 'debt_id belongs to another customer.');
       customerId = debt.customer_id;
     } else {
-      const c = (await pool.query('SELECT id FROM customers WHERE id = $1', [customerId])).rows[0];
+      const c = (await pool.query('SELECT id, status FROM customers WHERE id = $1', [customerId])).rows[0];
       if (!c) return bad(res, 'Customer not found.', 'NOT_FOUND', 404);
+      if (['pending', 'rejected'].includes(c.status)) return bad(res, 'This customer is not approved yet.', 'CUSTOMER_NOT_APPROVED', 409);
     }
     if (!(await customerInScope(scope, customerId))) return bad(res, 'You do not have access to this customer.', 'FORBIDDEN', 403);
 
@@ -547,11 +548,14 @@ router.post('/', authenticateToken, requireRole(...CREATE_ROLES), async (req, re
   }
 
   try {
-    const custRes = await pool.query('SELECT id, zone_id FROM customers WHERE id = $1', [custId]);
+    const custRes = await pool.query('SELECT id, zone_id, status FROM customers WHERE id = $1', [custId]);
     if (custRes.rows.length === 0) return res.status(404).json({ error: { message: 'Customer not found.', code: 'NOT_FOUND' } });
     const scope = await resolveScope(req.user);
     if (scope.denied || (scope.zoneId !== null && custRes.rows[0].zone_id !== scope.zoneId)) {
       return res.status(403).json({ error: { message: 'You cannot create a debt for a customer outside your zone.', code: 'FORBIDDEN' } });
+    }
+    if (['pending', 'rejected'].includes(custRes.rows[0].status)) {
+      return res.status(409).json({ error: { message: 'This customer is not approved yet; no debt can be created for them.', code: 'CUSTOMER_NOT_APPROVED' } });
     }
     if (invId !== null) {
       const invRes = await pool.query('SELECT id, customer_id FROM invoices WHERE id = $1', [invId]);

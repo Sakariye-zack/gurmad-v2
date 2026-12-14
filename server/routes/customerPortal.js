@@ -357,9 +357,12 @@ router.post('/accounts', authenticateToken, requireRole('admin'), async (req, re
     return res.status(400).json({ error: { message: 'initial_password is required and must be at least 8 characters.', code: 'VALIDATION' } });
   }
   try {
-    const custRes = await pool.query('SELECT id, phone FROM customers WHERE id = $1', [customerId]);
+    const custRes = await pool.query('SELECT id, phone, status FROM customers WHERE id = $1', [customerId]);
     if (custRes.rows.length === 0) {
       return res.status(404).json({ error: { message: 'Customer not found.', code: 'NOT_FOUND' } });
+    }
+    if (['pending', 'rejected'].includes(custRes.rows[0].status)) {
+      return res.status(409).json({ error: { message: 'This customer is not approved yet; portal access cannot be activated.', code: 'CUSTOMER_NOT_APPROVED' } });
     }
     const existing = await pool.query('SELECT id FROM customer_portal_accounts WHERE customer_id = $1', [customerId]);
     if (existing.rows.length > 0) {

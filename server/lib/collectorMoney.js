@@ -90,7 +90,7 @@ async function collectorOwnsCustomer(client, { userId, employeeId, customerId, t
   if (!Number.isInteger(customerId)) return false;
   const r = await client.query(
     `SELECT (
-       EXISTS (SELECT 1 FROM customers c0 WHERE c0.id = $1 AND c0.status <> 'archived')
+       EXISTS (SELECT 1 FROM customers c0 WHERE c0.id = $1 AND c0.status NOT IN ('archived', 'pending', 'rejected'))
        AND (
          EXISTS (SELECT 1 FROM task_resources tr
                  JOIN tasks t ON t.id = tr.task_id
@@ -209,7 +209,7 @@ async function loadDueSubZoneCustomers(userId, excludeIds, client = pool) {
      JOIN routes r ON r.id = c.route_id
      LEFT JOIN zones z ON z.id = c.zone_id
      LEFT JOIN groups g ON g.id = c.group_id
-     WHERE r.collector_user_id = $1 AND NOT (c.id = ANY($2::int[])) AND c.status <> 'archived'
+     WHERE r.collector_user_id = $1 AND NOT (c.id = ANY($2::int[])) AND c.status NOT IN ('archived', 'pending', 'rejected')
        AND (EXISTS (SELECT 1 FROM invoices i WHERE i.customer_id = c.id AND i.status IN ('unpaid', 'partial'))
             OR EXISTS (SELECT 1 FROM debts d WHERE d.customer_id = c.id AND d.status = 'unpaid' AND (d.invoice_id IS NULL OR d.source = 'auto_invoice')))
      ORDER BY c.name ASC, c.id ASC

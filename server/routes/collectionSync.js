@@ -13,6 +13,8 @@ const { recordLocationHistory, activeWorkWhere, ACTIVE_WORK_FROM } = require('..
 const { getTimezone, localParts } = require('../lib/autoBilling');
 const collectorMoney = require('../lib/collectorMoney');
 const collectorMoneyRouter = require('./collectorMoney');
+const collectorCustomersRouter = require('./collectorCustomers');
+const customerRegistration = require('../lib/customerRegistration');
 
 const router = express.Router();
 
@@ -29,6 +31,8 @@ router.use(authenticateToken);
 // Collector money chain, phase 1: POST /payments, POST /payments/zaad-request,
 // GET /my-collections, GET /payments/:id/receipt (routes/collectorMoney.js).
 router.use(collectorMoneyRouter);
+// Collector money chain, phase 5: POST/GET /customers, PUT /customers/:id (collector-registered customers).
+router.use(collectorCustomersRouter);
 
 // ---------- Shared identity resolution (deliberately duplicated) ----------
 //
@@ -251,6 +255,10 @@ async function processOneAction(action, user, employeeId) {
   if (action.action_type === 'payment.record') {
     return processPaymentAction(action, user, employeeId, action_uuid);
   }
+  // Collector money chain, phase 5: an offline-registered customer.
+  if (action.action_type === 'customer.register') {
+    return processCustomerRegisterAction(action, user, action_uuid);
+  }
   if (action.action_type !== 'batch_customer.status_change') {
     return { action_uuid, outcome: 'rejected_invalid_state', retryable: false, message: `Unsupported action_type "${action.action_type}".` };
   }
@@ -401,6 +409,33 @@ async function processPaymentAction(action, user, employeeId, action_uuid) {
     return { action_uuid, outcome: 'rejected_invalid_state', retryable: false, code: out.code, message: out.message, ...(out.unapplied ? { unapplied: out.unapplied } : {}) };
   } catch (err) {
     logger.error('collection_sync_payment_technical_failure', { action_uuid, message: err && err.message });
+    return { action_uuid, outcome: 'technical_error', retryable: true, message: 'A technical error occurred; this action may be retried.' };
+  }
+}
+
+// Replay of one 'customer.register' action. Same outcome vocabulary as the
+// payment action: accepted / already_applied (the customer row's own UNIQUE
+// (registered_by, client_action_uuid) — a replay can never create a second
+// customer) / rejected_invalid_state with a machine `code` (DUPLICATE_CUSTOMER,
+// DR7_BLOCK, NOT_YOUR_SUBZONE, VALIDATION, ...) — terminal, never retried —
+// and technical_error (retryable: RATE_LIMITED with retry_after_sec, NO_APPROVER
+// until the office assigns one, internal failures). Nothing is lost.
+async function processCustomerRegisterAction(action, user, action_uuid) {
+  if ((user.role || '').toLowerCase() !== 'collector') {
+    return { action_uuid, outcome: 'rejected_invalid_state', retryable: false, code: 'FORBIDDEN', message: 'Only a collector can register customers.' };
+  }
+  const { action_type: _t, captured_at: _c, ...fields } = action;
+  const v = customerRegistration.validateRegistrationInput(fields);
+  if (v.error) return { action_uuid, outcome: 'rejected_invalid_state', retryable: false, code: 'VALIDATION', message: v.error };
+  try {
+    const out = await customerRegistration.registerCustomer({ user, input: v.value, source: 'replay' });
+    if (out.kind === 'ok') return { action_uuid, outcome: 'accepted', retryable: false, data: out.customer };
+    if (out.kind === 'already_applied') return { action_uuid, outcome: 'already_applied', retryable: false, data: out.customer };
+    if (out.code === 'RATE_LIMITED') return { action_uuid, outcome: 'technical_error', retryable: true, code: 'RATE_LIMITED', retry_after_sec: out.retryAfterSec, message: out.message };
+    if (out.code === 'NO_APPROVER' || out.status >= 500) return { action_uuid, outcome: 'technical_error', retryable: true, code: out.code, message: out.message };
+    return { action_uuid, outcome: 'rejected_invalid_state', retryable: false, code: out.code, message: out.message };
+  } catch (err) {
+    logger.error('collection_sync_customer_technical_failure', { action_uuid, message: err && err.message });
     return { action_uuid, outcome: 'technical_error', retryable: true, message: 'A technical error occurred; this action may be retried.' };
   }
 }
