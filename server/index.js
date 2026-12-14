@@ -183,6 +183,8 @@ app.use('/api/v2/search', searchRouter);
 app.use('/api/v2/backups', backupsRouter);
 app.use('/api/v2/debt-suspensions', require('./routes/debtSuspensions'));
 app.use('/api/v2/admin/integrity', require('./routes/integrity'));
+// Collector money chain, phase 4: finance ledger, expenses, owner reports.
+app.use('/api/v2/finance', require('./routes/financeLedger'));
 
 // Consistent error fallback for anything that slips past a route's own handling.
 app.use((err, req, res, next) => {
@@ -243,6 +245,9 @@ runMigrations()
       require('./lib/debtSuspension').startMonitor();
       require('./lib/cashoutMonitor').startMonitor();
       require('./lib/moneyIntegrity').startMonitor();
+      require('./lib/financeMonitor').startMonitor();
+      // Approved level-2 cashouts that predate the ledger (idempotent, no-op when none).
+      require('./lib/financeLedger').backfillCashoutIncome().catch((e) => console.error('finance ledger backfill failed:', e && e.message));
       // Pending portal ZAAD attempts left over from a crash/restart -> unknown + admin alert.
       require('./routes/customerPortal').sweepStaleZaadAttempts().catch((e) => console.error('zaad stale sweep failed:', e && e.message));
     });

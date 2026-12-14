@@ -401,6 +401,88 @@ async function checkDeposits(db) {
   return out.slice(0, MAX_PER_CHECK);
 }
 
+// (9) Finance ledger (phase 4). The ledger must agree with its sources:
+//  - every approved level-2 cashout has exactly its income entries (counted
+//    amount per currency), and no income entry exists for anything else;
+//  - every recorded / confirmed expense or manual income has exactly ONE
+//    entry of the signed amount; a voided one nets to zero (or never posted);
+//    one awaiting its second confirmation has none;
+//  - an amount above its threshold was confirmed by a DISTINCT second user (or
+//    carries a documented admin override) and was never "recorded" alone;
+//  - the per-currency balance equals the sum derived from the sources.
+async function checkFinanceLedger(db) {
+  const { cashoutIncomeLines } = require('./financeLedger');
+  const out = [];
+  const eps = 0.005;
+  const cashouts = (await db.query(
+    `SELECT id, cashout_number, breakdown, actual_amount FROM cashouts WHERE level = 2 AND status = 'approved' ORDER BY id LIMIT 20000`)).rows;
+  const ent = (await db.query(
+    `SELECT source_id, currency, SUM(amount) AS amt, COUNT(*)::int AS n FROM finance_ledger_entries WHERE source_type = 'cashout' GROUP BY source_id, currency`)).rows;
+  const entBy = new Map(ent.map((e) => [`${e.source_id}|${e.currency}`, e]));
+  const derived = { USD: 0, SLSH: 0 };
+  for (const c of cashouts) {
+    const lines = cashoutIncomeLines(c);
+    for (const cur of ['USD', 'SLSH']) {
+      derived[cur] += lines[cur];
+      const e = entBy.get(`${c.id}|${cur}`);
+      const got = e ? Number(e.amt) : 0;
+      if (Math.abs(got - lines[cur]) > eps || (e && e.n > 1)) {
+        out.push({ check: 'finance_cashout_income', entity: 'cashout', id: c.id, link: `/financial/cashouts/${c.id}`,
+          message: `Cashout ${c.cashout_number}: the finance ledger holds ${r2(got)} ${cur} but the approved cashout counted ${r2(lines[cur])} ${cur}.`, data: { currency: cur, ledger: got, counted: lines[cur] } });
+      }
+    }
+  }
+  const orphans = (await db.query(
+    `SELECT e.id, e.source_type, e.source_id FROM finance_ledger_entries e WHERE
+       (e.source_type = 'cashout' AND NOT EXISTS (SELECT 1 FROM cashouts c WHERE c.id = e.source_id AND c.level = 2 AND c.status = 'approved'))
+       OR (e.source_type IN ('expense', 'expense_void') AND NOT EXISTS (SELECT 1 FROM finance_expenses x WHERE x.id = e.source_id))
+       OR (e.source_type IN ('other_income', 'other_income_void') AND NOT EXISTS (SELECT 1 FROM finance_other_income x WHERE x.id = e.source_id))
+       OR (e.source_type = 'adjustment' AND NOT EXISTS (SELECT 1 FROM finance_adjustments x WHERE x.id = e.source_id))
+     ORDER BY e.id LIMIT ${MAX_PER_CHECK}`)).rows;
+  for (const o of orphans) {
+    out.push({ check: 'finance_orphan_entry', entity: 'finance_entry', id: o.id, link: '/finance/ledger', message: `Ledger entry #${o.id} points to a ${o.source_type} #${o.source_id} that does not exist or is not approved.`, data: { source_type: o.source_type, source_id: o.source_id } });
+  }
+  for (const [table, srcType, voidType, sign, label, link] of [['finance_expenses', 'expense', 'expense_void', -1, 'Expense', '/finance/expenses'], ['finance_other_income', 'other_income', 'other_income_void', 1, 'Other income', '/finance/other-income']]) {
+    const rows = (await db.query(
+      `SELECT m.id, m.ref_number, m.status, m.amount, m.currency, m.amount_usd, m.requires_second, m.threshold_usd, m.recorded_by, m.second_confirmer_id, m.dual_override_reason,
+              COALESCE((SELECT SUM(e.amount) FROM finance_ledger_entries e WHERE e.source_type = $1 AND e.source_id = m.id), 0) AS main_sum,
+              (SELECT COUNT(*)::int FROM finance_ledger_entries e WHERE e.source_type = $1 AND e.source_id = m.id) AS main_n,
+              COALESCE((SELECT SUM(e.amount) FROM finance_ledger_entries e WHERE e.source_type = $2 AND e.source_id = m.id), 0) AS void_sum,
+              (SELECT COUNT(*)::int FROM finance_ledger_entries e WHERE e.source_type = $2 AND e.source_id = m.id) AS void_n
+       FROM ${table} m ORDER BY m.id LIMIT 20000`, [srcType, voidType])).rows;
+    for (const m of rows) {
+      const signed = sign * Number(m.amount);
+      let why = null;
+      if (m.status === 'pending_second') { if (m.main_n !== 0 || m.void_n !== 0) why = 'it awaits its second confirmation but already has ledger entries'; }
+      else if (m.status === 'recorded' || m.status === 'confirmed') {
+        if (m.main_n !== 1 || Math.abs(Number(m.main_sum) - signed) > eps) why = `it should have exactly one ledger entry of ${r2(signed)} ${m.currency} (found ${m.main_n} totalling ${r2(m.main_sum)})`;
+        else if (m.void_n !== 0) why = 'it is not voided but has a compensating entry';
+      } else if (m.status === 'voided') {
+        const net = Number(m.main_sum) + Number(m.void_sum);
+        if (!(m.main_n === 0 && m.void_n === 0) && !(m.main_n === 1 && m.void_n === 1 && Math.abs(net) <= eps)) why = `it is voided but its ledger entries do not net to zero (${m.main_n} + ${m.void_n} entries, net ${r2(net)})`;
+      }
+      if (!why) {
+        if (m.status === 'recorded' && m.requires_second) why = 'it needs a second confirmation but is recorded as final';
+        else if (!m.requires_second && Number(m.amount_usd) > Number(m.threshold_usd) + 0.000001) why = `it is above the threshold (${r2(m.amount_usd)} > ${r2(m.threshold_usd)} USD) but did not require a second confirmation`;
+        else if (m.status === 'confirmed' && m.second_confirmer_id !== null && Number(m.second_confirmer_id) === Number(m.recorded_by) && !m.dual_override_reason) why = 'it was confirmed by the person who recorded it, without a documented override';
+        else if (m.status === 'confirmed' && m.second_confirmer_id === null) why = 'it is confirmed without a second confirmer';
+      }
+      if (why) out.push({ check: 'finance_movement', entity: table === 'finance_expenses' ? 'finance_expense' : 'finance_other_income', id: m.id, link: `${link}/${m.id}`, message: `${label} ${m.ref_number}: ${why}.`, data: { status: m.status } });
+      if (m.status === 'recorded' || m.status === 'confirmed') derived[m.currency] += signed;
+    }
+  }
+  const adj = (await db.query('SELECT currency, COALESCE(SUM(amount), 0) AS s FROM finance_adjustments GROUP BY currency')).rows;
+  for (const a of adj) derived[a.currency] += Number(a.s);
+  const bal = (await db.query('SELECT currency, COALESCE(SUM(amount), 0) AS s FROM finance_ledger_entries GROUP BY currency')).rows;
+  for (const cur of ['USD', 'SLSH']) {
+    const got = Number((bal.find((b) => b.currency === cur) || {}).s || 0);
+    if (Math.abs(got - derived[cur]) > eps) {
+      out.push({ check: 'finance_balance', entity: 'finance_ledger', id: cur, link: '/finance/ledger', message: `The ${cur} ledger balance is ${r2(got)} but its sources add up to ${r2(derived[cur])}.`, data: { currency: cur, ledger: got, derived: derived[cur] } });
+    }
+  }
+  return out.slice(0, 500);
+}
+
 const CHECKS = [
   ['payment_target', checkPaymentTargets],
   ['invoices', checkInvoices],
@@ -412,6 +494,7 @@ const CHECKS = [
   ['conversion_link', checkConversionLinks],
   ['zaad_stuck', checkZaadAttempts],
   ['deposit_excess', checkDeposits],
+  ['finance_ledger', checkFinanceLedger],
 ];
 
 function violationKey(v) { return `${v.check}:${v.entity}:${v.id}`; }
@@ -502,5 +585,5 @@ function startMonitor() {
 
 module.exports = {
   runIntegrityChecks, runAndStore, latestStored, checkAndNotify, startMonitor, hashViolations, violationKey,
-  checkPaymentTargets, checkInvoices, checkAutoDebts, checkStandaloneDebts, checkCashouts, checkHandovers, checkLevel2, checkConversionLinks, checkZaadAttempts, checkDeposits,
+  checkPaymentTargets, checkInvoices, checkAutoDebts, checkStandaloneDebts, checkCashouts, checkHandovers, checkLevel2, checkConversionLinks, checkZaadAttempts, checkDeposits, checkFinanceLedger,
 };
