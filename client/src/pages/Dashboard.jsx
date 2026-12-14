@@ -283,6 +283,8 @@ function FinancialOnlyDashboard({ summary, navigate }) {
   const c = summary.cashout?.totals || {};
   return (
     <div>
+      {/* Head of Finance (not the cashier, who shares this layout) sees the finance ledger cards, like the admin's dashboard. */}
+      <RoleGate roles={['head_of_cashiers']}><DashboardFinanceCards /></RoleGate>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '16px', marginBottom: '24px' }}>
         <StatCard label={t('dash.revenue_collected')} value={`$${(r.collected || 0).toFixed(2)}`} icon={Wallet} accent="var(--success)" onClick={() => navigate('/reports?tab=revenue')} />
         <StatCard label={t('portal.nav.payments')} value={r.paymentCount || 0} icon={Receipt} onClick={() => navigate('/reports?tab=payments')} />
