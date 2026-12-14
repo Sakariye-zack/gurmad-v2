@@ -4,7 +4,7 @@ import { Wallet2, Plus, FileCheck2, Search, Clock, AlertTriangle, Landmark, Bank
 import { PageHeader, Button, LoadingState, ErrorState, Modal, useToast } from '../../components/ui/index.js';
 import RoleGate from '../../components/RoleGate.jsx';
 import { useAuth } from '../../auth/AuthContext.jsx';
-import { useCashouts, useCashoutSummary, useUncoveredPayments, useCashiers, useCollectorHoldings, useCollectorUnapplied, useResolveUnapplied } from '../../hooks/useCashouts.js';
+import { useCashouts, useCashoutSummary, useUncoveredPayments, useCashiers, useCollectorHoldings, useCashiersHolding, useCollectorUnapplied, useResolveUnapplied } from '../../hooks/useCashouts.js';
 import { useZonesList } from '../../hooks/useCustomers.js';
 import { useI18n } from '../../i18n/I18nContext.jsx';
 import { fmtDate, fmtDateTime } from './financeUtils.js';
@@ -17,7 +17,7 @@ import './cashout.css';
 
 const STATUSES = ['pending', 'approved', 'rejected', 'voided'];
 const DEPOSIT_STATUSES = ['not_deposited', 'partial', 'deposited', 'verified', 'variance', 'not_required'];
-const EMPTY_FILTERS = { level: '', ack_status: '', status: '', q: '', zone_id: '', cashier_id: '', date_from: '', date_to: '', deposit_status: '', needs_admin: '', has_shortage: '' };
+const EMPTY_FILTERS = { level: '', ack_status: '', status: '', q: '', zone_id: '', cashier_id: '', date_from: '', date_to: '', deposit_status: '', needs_admin: '', has_shortage: '', second_confirm: '' };
 
 // The Cashier / Group leader has a different Cashout page (only his own
 // level-1 collector handovers). Everyone else keeps the staff page.
@@ -40,6 +40,7 @@ function StaffCashoutsPage() {
   const summary = useCashoutSummary();
   const uncovered = useUncoveredPayments();
   const holdings = useCollectorHoldings();
+  const cashiersHolding = useCashiersHolding(canCreate);
   const unapplied = useCollectorUnapplied('open');
   const { data: zonesData } = useZonesList();
   const cashiersQ = useCashiers();
@@ -85,7 +86,21 @@ function StaffCashoutsPage() {
           <span className="v">{s ? s.not_deposited : '—'}</span>
           <span className="s">{s && s.unverified_deposits > 0 ? t('co2.list.unverifiedN', undefined, { n: s.unverified_deposits }) : t('co2.list.notDepositedHint')}</span>
         </button>
+        {s?.level2 && (
+          <div className="co-stat" style={{ '--accent-c': 'var(--brand)' }}>
+            <span className="k"><HandCoins size={14} aria-hidden="true" /> {t('ho2.hold.card')}</span>
+            <span className="v">{fmtMoney(s.level2.cash_held_by_cashiers.USD, 'USD')}</span>
+            <span className="s">{`+ ${fmtMoney(s.level2.cash_held_by_cashiers.SLSH, 'SLSH')} · ${t('ho2.hold.cardHint', undefined, { n: s.level2.cash_held_by_cashiers.handovers })}`}</span>
+          </div>
+        )}
       </div>
+
+      <CashiersHoldingPanel query={cashiersHolding} canCreate={canCreate} onCashOut={(row) => setForm({
+        cashierId: row.id, zoneId: row.zone_id,
+        // the cashier's own unconfirmed payments start the period; with none, the last day
+        periodStart: row.own_unconfirmed?.oldest_at || new Date(Date.now() - 24 * 3600 * 1000),
+        periodEnd: new Date(),
+      })} />
 
       <UncoveredPanel query={uncovered} canCreate={canCreate} onCashOut={(row) => setForm({
         cashierId: row.cashier_id, zoneId: row.zone_id, periodStart: row.suggested_start,
@@ -127,6 +142,7 @@ function StaffCashoutsPage() {
         ))}
         <button type="button" className="co-fchip" aria-pressed={filters.level === '1'} onClick={() => set({ level: filters.level === '1' ? '' : '1' })}>{t('ho.level1')}</button>
         <button type="button" className="co-fchip" aria-pressed={filters.level === '2'} onClick={() => set({ level: filters.level === '2' ? '' : '2' })}>{t('ho.level2')}</button>
+        <button type="button" className="co-fchip" aria-pressed={filters.second_confirm === 'pending'} onClick={() => set({ second_confirm: filters.second_confirm === 'pending' ? '' : 'pending', level: filters.second_confirm === 'pending' ? '' : '2' })}>{t('ho2.chip.awaitingSecond')}</button>
         <button type="button" className="co-fchip" aria-pressed={filters.ack_status === 'disputed'} onClick={() => set({ ack_status: filters.ack_status === 'disputed' ? '' : 'disputed', level: '1' })}>{t('ho.chip.disputed')}</button>
         {anyFilter && <button type="button" className="co-fchip" onClick={() => setFilters(EMPTY_FILTERS)}>{t('co2.list.clear')}</button>}
       </div>
@@ -207,6 +223,46 @@ function ResultCell({ co }) {
       <VarianceChip status={v} />
       {amt > 0.004 && <span className={`co-money ${v === 'shortage' ? 'co-neg' : 'co-pos'}`}>{fmtMoney(amt, 'USD')}</span>}
     </span>
+  );
+}
+
+// Phase 3 — "Cashiers holding cash": per cashier, the approved collector
+// handovers he still holds (what he can hand to Finance) and his own payments
+// no cashout covers. Cash out opens the level-2 form prefilled.
+function CashiersHoldingPanel({ query, canCreate, onCashOut }) {
+  const { t } = useI18n();
+  const rows = query.data?.data || [];
+  if (!canCreate || query.isLoading || query.error || rows.length === 0) return null;
+  return (
+    <div className="co-card co-unc" aria-labelledby="co-ch-title">
+      <div className="co-card-head">
+        <h3 id="co-ch-title"><HandCoins size={16} color="var(--brand-ink)" aria-hidden="true" /> {t('ho2.hold.title')}</h3>
+        <span className="co-note">{t('ho2.hold.hint')}</span>
+      </div>
+      <div className="co-unc-list">
+        {rows.map((r) => {
+          const own = r.own_unconfirmed || { payment_count: 0, amounts: { USD: 0, SLSH: 0 } };
+          return (
+            <div key={r.id} className="co-unc-row">
+              <Person name={r.name} id={r.id} sub={r.zone} />
+              <div>
+                <div className="co-unc-amt">{fmtPair({ USD: r.handed_in.USD.total, SLSH: r.handed_in.SLSH.total })}</div>
+                <div className="co-unc-meta">{t('ho2.hold.handedIn')} · {t('ho2.hold.handedInN', undefined, { n: r.handover_count })}</div>
+              </div>
+              <div className="co-unc-cnt">
+                <div className="co-unc-meta">{t('ho2.hold.own')}: {fmtPair(own.amounts)}</div>
+                <div className="co-unc-meta">{t('ho2.hold.ownN', undefined, { n: own.payment_count })}</div>
+              </div>
+              <div>
+                <RoleGate roles={['admin', 'head_of_cashiers']}>
+                  <Button variant="secondary" onClick={() => onCashOut(r)}>{t('ho2.hold.cashOut')}</Button>
+                </RoleGate>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
   );
 }
 

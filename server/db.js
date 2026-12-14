@@ -2197,6 +2197,7 @@ async function runMigrations() {
   await runMoneyIntegrityMigrations();
   await runCollectorMoneyMigrations();
   await runCashoutLevel1Migrations();
+  await runCashoutLevel2Migrations();
 }
 
 // ============================================================
@@ -2238,6 +2239,65 @@ async function runCashoutLevel1Migrations() {
   await pool.query(`CREATE INDEX IF NOT EXISTS idx_cashouts_level1_receiver ON cashouts(receiver_user_id, created_at DESC) WHERE level = 1;`);
   await pool.query(`CREATE INDEX IF NOT EXISTS idx_cashouts_level1_pending_ack ON cashouts(created_at) WHERE level = 1 AND status = 'pending' AND ack_status = 'pending';`);
   await pool.query(`CREATE INDEX IF NOT EXISTS idx_cashouts_covered_unapplied ON cashouts USING GIN (covered_unapplied_ids);`);
+}
+
+// ============================================================
+// Collector money chain, phase 3 — cashout LEVEL 2 with handover-in expected
+// and DUAL finance confirmation. Additive and idempotent. Every level-2 row
+// that exists before this phase keeps dual_control = FALSE and is judged by
+// the old rules (signed paper form, no cashier acknowledgement, no second
+// confirmation) so history is never broken.
+//   dual_control          TRUE = created under the phase-3 rules
+//   ack_status            level 2 + dual_control: pending | acknowledged |
+//                         disputed — the SUBJECT cashier's confirmation of
+//                         what he handed over (not_required for old rows)
+//   second_confirmer_id/_at/_note  the second finance officer (never the
+//                         creator / preparer / subject — CHECK below)
+//   dual_override_*       an admin approved WITHOUT the second confirmation
+//   settled_in_cashout_id (level 1 row) the level-2 cashout that took the
+//                         cash over; NULL again when that level 2 is
+//                         rejected / voided
+// ============================================================
+async function runCashoutLevel2Migrations() {
+  await pool.query(`ALTER TABLE cashouts ADD COLUMN IF NOT EXISTS dual_control BOOLEAN NOT NULL DEFAULT FALSE;`);
+  await pool.query(`ALTER TABLE cashouts ADD COLUMN IF NOT EXISTS second_confirmer_id INTEGER;`);
+  await pool.query(`ALTER TABLE cashouts ADD COLUMN IF NOT EXISTS second_confirmed_at TIMESTAMPTZ;`);
+  await pool.query(`ALTER TABLE cashouts ADD COLUMN IF NOT EXISTS second_confirm_note TEXT;`);
+  await pool.query(`ALTER TABLE cashouts ADD COLUMN IF NOT EXISTS dual_override_reason TEXT;`);
+  await pool.query(`ALTER TABLE cashouts ADD COLUMN IF NOT EXISTS dual_override_by INTEGER;`);
+  // The phase-2 shape rule said "level 2 is never acknowledged"; a
+  // dual-control level 2 now carries the cashier's acknowledgement state.
+  await pool.query(`ALTER TABLE cashouts DROP CONSTRAINT IF EXISTS cashouts_level_ack_check;`);
+  await addCheckIfMissing('cashouts', 'cashouts_level_ack_v3_check',
+    `(level = 1 AND NOT dual_control AND ack_status <> 'not_required')
+     OR (level = 2 AND NOT dual_control AND ack_status = 'not_required')
+     OR (level = 2 AND dual_control AND ack_status <> 'not_required')`);
+  await addCheckIfMissing('cashouts', 'cashouts_settled_level1_check', 'settled_in_cashout_id IS NULL OR level = 1');
+  await addCheckIfMissing('cashouts', 'cashouts_second_confirmer_distinct_check',
+    `second_confirmer_id IS NULL OR (level = 2 AND second_confirmer_id <> created_by AND second_confirmer_id <> cashier_id AND second_confirmer_id <> head_of_cashiers_id)`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS idx_cashouts_settled_in ON cashouts(settled_in_cashout_id) WHERE settled_in_cashout_id IS NOT NULL;`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS idx_cashouts_level2_open ON cashouts(created_at) WHERE level = 2 AND dual_control AND status = 'pending';`);
+  // Last line of defence behind the application's row locks: a level-1
+  // cashout can only be settled by a LIVE dual-control level-2 cashout of
+  // the very cashier who received it, and only once it is approved.
+  await pool.query(`
+    CREATE OR REPLACE FUNCTION cashouts_settle_guard() RETURNS trigger AS $$
+    DECLARE tgt RECORD;
+    BEGIN
+      IF NEW.settled_in_cashout_id IS NULL THEN RETURN NEW; END IF;
+      SELECT level, dual_control, status, cashier_id INTO tgt FROM cashouts WHERE id = NEW.settled_in_cashout_id;
+      IF NOT FOUND OR tgt.level <> 2 OR NOT tgt.dual_control OR tgt.status NOT IN ('pending', 'approved') THEN
+        RAISE EXCEPTION 'settled_in_cashout_id must reference a live dual-control level-2 cashout' USING ERRCODE = '23514';
+      END IF;
+      IF NEW.level <> 1 OR NEW.status <> 'approved' OR NEW.receiver_user_id IS DISTINCT FROM tgt.cashier_id THEN
+        RAISE EXCEPTION 'only an approved level-1 cashout received by the level-2 cashier can be settled in it' USING ERRCODE = '23514';
+      END IF;
+      RETURN NEW;
+    END;
+    $$ LANGUAGE plpgsql;`);
+  await pool.query(`DROP TRIGGER IF EXISTS trg_cashouts_settle_guard ON cashouts;`);
+  await pool.query(`CREATE TRIGGER trg_cashouts_settle_guard BEFORE INSERT OR UPDATE OF settled_in_cashout_id, status ON cashouts
+    FOR EACH ROW WHEN (NEW.settled_in_cashout_id IS NOT NULL) EXECUTE FUNCTION cashouts_settle_guard();`);
 }
 
 // ============================================================

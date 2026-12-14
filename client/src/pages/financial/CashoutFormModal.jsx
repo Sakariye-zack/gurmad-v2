@@ -11,6 +11,7 @@ import { useI18n } from '../../i18n/I18nContext.jsx';
 import { fmtDateTime } from './financeUtils.js';
 import { CURRENCIES, METHODS, fmtMoney, fmtDiff, toLocalInput, localInputToIso, notesTotal } from './cashoutUtils.js';
 import CashoutAssignmentCard from './CashoutAssignmentCard.jsx';
+import { HandedInList } from './HandoverBits.jsx';
 import './cashout.css';
 
 const emptyCount = () => ({ mode: 'notes', notes: {}, total: '', remark: '' });
@@ -168,6 +169,9 @@ function CashoutForm({ onClose, prefill }) {
       const result = await create.mutateAsync({
         zone_id: parseInt(effectiveZone, 10), cashier_id: parseInt(cashierId, 10), period_start: startIso, period_end: endIso,
         cash_count, electronic_confirm, shortage_reason: shortageReason.trim() || undefined, remarks: remarks.trim() || undefined,
+        // Level 2 sends exactly the hand-overs previewed; the server refuses an
+        // implicit "everything" and answers 409 when the held set changed.
+        ...(level === 2 ? { handed_in_ids: (p?.handed_in?.items || []).map((i) => i.id) } : {}),
         ...(level === 1 ? { level: 1, unapplied_received_ids: [...receivedIds], ...(isCashierRole ? {} : { receiver_user_id: parseInt(receiverId, 10) }) } : {}),
       });
       toast.success(t('fin.m.created', undefined, { number: result.data.cashout_number }));
@@ -178,6 +182,7 @@ function CashoutForm({ onClose, prefill }) {
       onClose();
       navigate(`/financial/cashouts/${result.data.id}`);
     } catch (err) {
+      if (err.code === 'HANDED_IN_CHANGED') preview.refetch();
       setError(err.message || t('common.somethingWrong'));
     }
   }
@@ -266,6 +271,17 @@ function CashoutForm({ onClose, prefill }) {
           </div>
           {p.breakdown.debt?.count > 0 && <div className="co-note">{t('co2.debtNote', undefined, { n: p.breakdown.debt.count })}</div>}
 
+          {level === 2 && (
+            <div className="co-stmt" role="group" aria-label={t('ho2.form.handedInTitle')}>
+              <div className="co-stmt-head"><strong>{t('ho2.form.handedInTitle')} <span className="co-muted">({p.handed_in?.items?.length || 0})</span></strong></div>
+              <div style={{ padding: '0 12px 10px' }}>
+                {p.handed_in?.items?.length > 0
+                  ? (<><div className="co-note" style={{ marginBottom: '6px' }}>{t('ho2.form.handedInHint')}</div><HandedInList handedIn={p.handed_in} compact /></>)
+                  : <div className="co-note">{t('ho2.form.handedInNone')}</div>}
+              </div>
+            </div>
+          )}
+
           {level === 1 && unappliedItems.length > 0 && (
             <UnappliedReceive items={unappliedItems} received={receivedIds} onToggle={toggleReceived} />
           )}
@@ -307,6 +323,7 @@ function CashoutForm({ onClose, prefill }) {
           <span>{t('fin.remarks_optional')}</span>
           <input className="co-input" value={remarks} onChange={(e) => setRemarks(e.target.value)} />
         </label>
+        {level === 2 && <div className="co-note">{t('ho2.form.secondHint')}</div>}
         {error && <span className="co-err">{error}</span>}
       </form>
     </Modal>

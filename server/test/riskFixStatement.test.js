@@ -7,7 +7,7 @@
 //        the void locks the cashout row.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { api, db, setupWorld, createInvoice, insertUser, tokenFor } = require('./helpers');
+const { api, db, setupWorld, createInvoice, insertUser, tokenFor, confirmDual, approveL2, approveL2Strict } = require('./helpers');
 
 const BASE = process.env.TEST_BASE;
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
@@ -66,7 +66,7 @@ test('P2-10 the last statement of an approved cashout cannot be voided without a
   const { co } = await zaadCashout(w, 't_rfs_b');
   const up = await upload(`/cashouts/${co.id}/attachments`, w.tokens.admin, { document_type: 'merchant_statement' });
   assert.equal(up.status, 201);
-  assert.equal((await api('PUT', `/cashouts/${co.id}/approve`, { token: w.tokens.gudoomiye, body: {} })).status, 200);
+  assert.equal((await approveL2(w.tokens.gudoomiye, co.id, {})).status, 200);
   const path = `/cashouts/${co.id}/attachments/${up.body.data.id}`;
   const r1 = await del(w.tokens.admin, path, { reason: 'wrong file' });
   assert.equal(r1.status, 409);
@@ -91,5 +91,5 @@ test('P2-10 a pending cashout\'s statement can be voided (the approval gate simp
   const { co } = await zaadCashout(w, 't_rfs_c');
   const up = await upload(`/cashouts/${co.id}/attachments`, w.tokens.admin, { document_type: 'merchant_statement' });
   assert.equal((await del(w.tokens.admin, `/cashouts/${co.id}/attachments/${up.body.data.id}`, { reason: 'wrong cashout' })).status, 200);
-  assert.equal((await api('PUT', `/cashouts/${co.id}/approve`, { token: w.tokens.gudoomiye, body: {} })).body.error.code, 'STATEMENT_REQUIRED');
+  assert.equal((await approveL2(w.tokens.gudoomiye, co.id, {})).body.error.code, 'STATEMENT_REQUIRED');
 });

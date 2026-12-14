@@ -1,7 +1,7 @@
 const crypto = require('crypto');
 const { pool } = require('../db');
 const { EPSILON } = require('./financialCalculations');
-const { requiredDeposit } = require('./cashoutCalculations');
+const { requiredDeposit, needsStatement } = require('./cashoutCalculations');
 
 // Money integrity checker (risk fix 8). READ-ONLY consistency checks over the
 // money tables. Every check returns violations { check, entity, id, message,
@@ -164,7 +164,8 @@ async function checkCashouts(db) {
   const r = await db.query(
     `SELECT co.id, co.cashout_number, co.expected_amount,
             (SELECT COALESCE(SUM(p.amount_usd), 0) FROM payments p WHERE p.id = ANY(co.covered_payment_ids))
-              + COALESCE((co.breakdown->'unapplied'->>'usd_total')::numeric, 0) AS recomputed,
+              + COALESCE((co.breakdown->'unapplied'->>'usd_total')::numeric, 0)
+              + COALESCE((co.breakdown->'handed_in'->>'usd_total')::numeric, 0) AS recomputed,
             (SELECT COUNT(*) FROM payments p WHERE p.id = ANY(co.covered_payment_ids))::int AS found,
             cardinality(co.covered_payment_ids) AS covered
      FROM cashouts co WHERE co.status <> 'voided' AND co.covered_payment_ids IS NOT NULL ORDER BY co.id`);
@@ -233,6 +234,101 @@ async function checkHandovers(db) {
     else why = 'it was acknowledged by someone other than its collector, or by the person who counted it';
     out.push({ check: 'handover_ack', entity: 'cashout', id: c.id, link: `/financial/cashouts/${c.id}`,
       message: `Handover ${c.cashout_number}: ${why}.`, data: { status: c.status, ack_status: c.ack_status } });
+  }
+  return out;
+}
+
+// (5c) Level-2 dual control (collector money chain, phase 3):
+//   - every settled level-1 cashout is APPROVED, was received by the level-2
+//     cashout's cashier and is settled by a LIVE dual-control level 2 (at
+//     most one: the column holds one id, and a level 2's breakdown lists it);
+//   - a level 2's handed-in total (breakdown.handed_in) equals the sum of the
+//     level-1 cashouts settled in it, and no level-1 cashout is listed by two
+//     live level-2 cashouts;
+//   - an APPROVED dual-control level 2 has a second confirmer distinct from
+//     its creator and subject (or an audited admin dual override) and an
+//     acknowledgement by its subject (or an audited acknowledgement override);
+//   - a second confirmer is never the creator, preparer or subject.
+async function checkLevel2(db) {
+  const out = [];
+  const settled = await db.query(
+    `SELECT l1.id, l1.cashout_number, l1.status, l1.level, l1.receiver_user_id, l2.id AS l2_id, l2.cashout_number AS l2_number, l2.cashier_id AS l2_cashier,
+            l2.status AS l2_status, l2.level AS l2_level, l2.dual_control
+     FROM cashouts l1 JOIN cashouts l2 ON l2.id = l1.settled_in_cashout_id
+     WHERE l1.settled_in_cashout_id IS NOT NULL AND (
+       l1.level <> 1 OR l1.status <> 'approved' OR l1.receiver_user_id IS DISTINCT FROM l2.cashier_id
+       OR l2.level <> 2 OR NOT l2.dual_control OR l2.status NOT IN ('pending', 'approved'))
+     ORDER BY l1.id LIMIT ${MAX_PER_CHECK}`);
+  for (const c of settled.rows) {
+    out.push({ check: 'level2_settled_link', entity: 'cashout', id: c.id, link: `/financial/cashouts/${c.id}`,
+      message: `Cashout ${c.cashout_number} is settled in ${c.l2_number}, which is not a live dual-control level-2 cashout of the cashier who received it (or it is not an approved level-1 cashout).`,
+      data: { settled_in: c.l2_id, level2_status: c.l2_status } });
+  }
+  const sums = await db.query(
+    `SELECT l2.id, l2.cashout_number, COALESCE((l2.breakdown->'handed_in'->>'usd_total')::numeric, 0) AS stored,
+            COALESCE((SELECT SUM(COALESCE((SELECT SUM((v.value->>'actual_usd')::numeric) FROM jsonb_each(c.value) v), 0))
+                      FROM cashouts l1, jsonb_each(l1.breakdown->'currencies') c WHERE l1.settled_in_cashout_id = l2.id), 0) AS recomputed,
+            (SELECT COUNT(*) FROM cashouts l1 WHERE l1.settled_in_cashout_id = l2.id)::int AS n,
+            COALESCE(jsonb_array_length(l2.breakdown->'handed_in'->'items'), 0) AS listed
+     FROM cashouts l2 WHERE l2.level = 2 AND l2.dual_control AND l2.status IN ('pending', 'approved') AND l2.breakdown ? 'handed_in'
+     ORDER BY l2.id`);
+  for (const c of sums.rows) {
+    if (Math.abs(Number(c.stored) - Number(c.recomputed)) > TOL.USD || Number(c.n) !== Number(c.listed)) {
+      out.push({ check: 'level2_handed_in', entity: 'cashout', id: c.id, link: `/financial/cashouts/${c.id}`,
+        message: `Cashout ${c.cashout_number}: handed-in ${r2(c.stored)} USD over ${c.listed} handover(s), but the handovers settled in it are ${r2(c.recomputed)} USD over ${c.n}.`,
+        data: { stored: Number(c.stored), recomputed: Number(c.recomputed) } });
+    }
+  }
+  const dup = await db.query(
+    `SELECT x.hid, array_agg(x.id ORDER BY x.id) AS ids, array_agg(x.cashout_number ORDER BY x.id) AS numbers
+     FROM (SELECT co.id, co.cashout_number, (i->>'id')::int AS hid FROM cashouts co, jsonb_array_elements(co.breakdown->'handed_in'->'items') i
+           WHERE co.level = 2 AND co.dual_control AND co.status IN ('pending', 'approved')) x
+     GROUP BY x.hid HAVING COUNT(DISTINCT x.id) > 1 ORDER BY x.hid LIMIT ${MAX_PER_CHECK}`);
+  for (const d of dup.rows) {
+    out.push({ check: 'level2_handed_in_double', entity: 'cashout', id: d.hid, link: `/financial/cashouts/${d.ids[0]}`,
+      message: `Handover #${d.hid} is taken over by ${d.ids.length} live level-2 cashouts (${d.numbers.join(', ')}).`, data: { cashout_ids: d.ids } });
+  }
+  const dual = await db.query(
+    `SELECT id, cashout_number, status, ack_status, second_confirmer_id, created_by, cashier_id, head_of_cashiers_id, dual_override_reason, ack_override_reason, auto_approved
+     FROM cashouts
+     WHERE level = 2 AND dual_control AND (
+       (status = 'approved' AND second_confirmer_id IS NULL AND dual_override_reason IS NULL)
+       OR (status = 'approved' AND ack_status <> 'acknowledged' AND ack_override_reason IS NULL)
+       OR (auto_approved AND (ack_status <> 'acknowledged' OR second_confirmer_id IS NULL))
+       OR second_confirmer_id IN (created_by, cashier_id, head_of_cashiers_id)
+       OR (ack_status = 'acknowledged' AND acknowledged_by IS DISTINCT FROM cashier_id))
+     ORDER BY id LIMIT ${MAX_PER_CHECK}`);
+  for (const c of dual.rows) {
+    let why;
+    if (c.second_confirmer_id !== null && [c.created_by, c.cashier_id, c.head_of_cashiers_id].includes(c.second_confirmer_id)) why = 'its second confirmer is its creator, preparer or subject';
+    else if (c.status === 'approved' && c.second_confirmer_id === null && !c.dual_override_reason) why = 'it is approved without a second finance confirmation or an audited override';
+    else if (c.status === 'approved' && c.ack_status !== 'acknowledged' && !c.ack_override_reason) why = `it is approved but the cashier's acknowledgement is '${c.ack_status}' and there is no override reason`;
+    else if (c.auto_approved) why = 'it was auto-approved without both confirmations';
+    else why = 'it was acknowledged by someone other than its cashier';
+    out.push({ check: 'level2_dual_control', entity: 'cashout', id: c.id, link: `/financial/cashouts/${c.id}`, message: `Cashout ${c.cashout_number}: ${why}.`, data: { status: c.status, ack_status: c.ack_status } });
+  }
+  // Approved by a person (not auto) => the approver must be recorded.
+  const noApprover = await db.query(
+    `SELECT id, cashout_number FROM cashouts WHERE level = 2 AND dual_control AND status = 'approved' AND NOT auto_approved AND approved_by IS NULL
+     ORDER BY id LIMIT ${MAX_PER_CHECK}`);
+  for (const c of noApprover.rows) {
+    out.push({ check: 'level2_dual_control', entity: 'cashout', id: c.id, link: `/financial/cashouts/${c.id}`,
+      message: `Cashout ${c.cashout_number}: it is approved by a person but no approver is recorded.`, data: { reason: 'approved_by_missing' } });
+  }
+  // Auto-completed with manual ZAAD / eDahab => an independent, live statement must exist.
+  const autos = await db.query(
+    `SELECT id, cashout_number, breakdown, cashier_id, created_by, head_of_cashiers_id FROM cashouts
+     WHERE level = 2 AND dual_control AND status = 'approved' AND auto_approved ORDER BY id LIMIT 2000`);
+  for (const c of autos.rows) {
+    if (!needsStatement(c)) continue;
+    const st = await db.query(
+      `SELECT 1 FROM cashout_attachments WHERE cashout_id = $1 AND kind = 'statement' AND voided_at IS NULL
+         AND uploaded_by IS NOT NULL AND uploaded_by <> ALL($2::int[]) LIMIT 1`,
+      [c.id, [c.cashier_id, c.created_by, c.head_of_cashiers_id].filter((x) => x != null)]);
+    if (!st.rows.length) {
+      out.push({ check: 'level2_dual_control', entity: 'cashout', id: c.id, link: `/financial/cashouts/${c.id}`,
+        message: `Cashout ${c.cashout_number}: it was auto-completed with manual ZAAD / eDahab but has no independent, live merchant statement.`, data: { reason: 'statement_missing' } });
+    }
   }
   return out;
 }
@@ -312,6 +408,7 @@ const CHECKS = [
   ['standalone_debt', checkStandaloneDebts],
   ['cashouts', checkCashouts],
   ['handovers', checkHandovers],
+  ['level2_dual_control', checkLevel2],
   ['conversion_link', checkConversionLinks],
   ['zaad_stuck', checkZaadAttempts],
   ['deposit_excess', checkDeposits],
@@ -405,5 +502,5 @@ function startMonitor() {
 
 module.exports = {
   runIntegrityChecks, runAndStore, latestStored, checkAndNotify, startMonitor, hashViolations, violationKey,
-  checkPaymentTargets, checkInvoices, checkAutoDebts, checkStandaloneDebts, checkCashouts, checkHandovers, checkConversionLinks, checkZaadAttempts, checkDeposits,
+  checkPaymentTargets, checkInvoices, checkAutoDebts, checkStandaloneDebts, checkCashouts, checkHandovers, checkLevel2, checkConversionLinks, checkZaadAttempts, checkDeposits,
 };

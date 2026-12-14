@@ -6,7 +6,7 @@
 // own cashier account so periods and payments never collide.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { api, db, setupWorld, createInvoice, insertUser, tokenFor } = require('./helpers');
+const { api, db, setupWorld, createInvoice, insertUser, tokenFor, confirmDual, approveL2, approveL2Strict } = require('./helpers');
 const calc = require('../lib/cashoutCalculations');
 
 const num = (x) => Number(x);
@@ -345,7 +345,7 @@ test('escalation: cumulative unresolved shortage triggers needs_admin; only an a
   assert.equal((await api('PUT', `/cashouts/${id}/reject`, { token: w.tokens.gudoomiye, body: { reason: 'x' } })).body.error.code, 'NEEDS_ADMIN_APPROVAL', 'gudoomiye cannot reject an escalated cashout');
   const n = await db.query(`SELECT COUNT(*)::int AS n FROM v2_staff_notifications WHERE event_type = 'cashout.needs_admin' AND entity_id = $1`, [id]);
   assert.ok(n.rows[0].n >= 1, 'admins notified');
-  assert.equal((await api('PUT', `/cashouts/${id}/approve`, { token: w.tokens.admin, body: {} })).status, 200);
+  assert.equal((await approveL2(w.tokens.admin, id, {})).status, 200);
 });
 
 test('shortage resolve: live only, never by the preparer, admin when escalated, bounded by the shortage', async () => {
@@ -435,7 +435,7 @@ test('deposits: approved only, slip rules (one live deposit per slip, in-use sli
 
   assert.equal((await api('POST', `/cashouts/${id}/deposits`, { token: w.tokens.head, body: { deposit_account_id: safe.data.id, currency: 'USD', amount: 20 } })).body.error.code, 'NOT_APPROVED');
   await signDoc(id, w.ids.t_head);
-  assert.equal((await api('PUT', `/cashouts/${id}/approve`, { token: w.tokens.gudoomiye, body: {} })).status, 200);
+  assert.equal((await approveL2(w.tokens.gudoomiye, id, {})).status, 200);
   assert.equal((await api('GET', `/cashouts/${id}`, { token: w.tokens.head })).data.deposit_status, 'not_deposited');
   assert.equal((await api('POST', `/cashouts/${id}/deposits`, { token: w.tokens.head, body: { deposit_account_id: bank.data.id, currency: 'USD', amount: 10 } })).body.error.code, 'SLIP_REQUIRED');
 
@@ -461,7 +461,7 @@ test('deposits: approved only, slip rules (one live deposit per slip, in-use sli
   await pay(c2, w.custA, 5, 'USD', 'cash');
   const co2 = await api('POST', '/cashouts', { token: w.tokens.head, body: v2Body(w, c2.id, s2, soon(), usdCash(5)) });
   await signDoc(co2.data.id, w.ids.t_head);
-  assert.equal((await api('PUT', `/cashouts/${co2.data.id}/approve`, { token: w.tokens.gudoomiye, body: {} })).status, 200);
+  assert.equal((await approveL2(w.tokens.gudoomiye, co2.data.id, {})).status, 200);
   const over = await api('POST', `/cashouts/${co2.data.id}/deposits`, { token: w.tokens.admin, body: { deposit_account_id: safe.data.id, currency: 'USD', amount: 6 } });
   assert.equal((await api('GET', `/cashouts/${co2.data.id}`, { token: w.tokens.head })).data.deposit_status, 'variance');
   assert.equal((await api('PUT', `/cashouts/${co2.data.id}/deposits/${over.data.id}/verify`, { token: w.tokens.admin, body: {} })).status, 403, 'never verify your own deposit');
@@ -525,7 +525,8 @@ test('monitor: overdue pending cashout alerts once per day; old alert rows prune
   const c = await mkCashier('t_co2_mon', w.zoneA.name);
   const r = await api('POST', '/cashouts', { token: w.tokens.head, body: v2Body(w, c.id, iso(Date.now() - 3600e3), iso(Date.now()), { cash_count: {} }) });
   assert.equal(r.status, 201, JSON.stringify(r.body));
-  await db.query(`UPDATE cashouts SET created_at = NOW() - INTERVAL '30 hours' WHERE id = $1`, [r.data.id]);
+  // Phase 3: a new-style cashout waiting for the cashier / second officer has its own alerts; this test covers a LEGACY (pre-dual-control) level 2.
+  await db.query(`UPDATE cashouts SET dual_control = FALSE, ack_status = 'not_required', created_at = NOW() - INTERVAL '30 hours' WHERE id = $1`, [r.data.id]);
   await db.query(`INSERT INTO cashout_alerts_sent (kind, ref_id, for_date) VALUES ('pending_overdue', 999999, CURRENT_DATE - 90) ON CONFLICT DO NOTHING`);
   await checkOnce();
   const n1 = await db.query(`SELECT COUNT(*)::int AS n FROM v2_staff_notifications WHERE event_type = 'cashout.pending_overdue' AND entity_id = $1`, [r.data.id]);

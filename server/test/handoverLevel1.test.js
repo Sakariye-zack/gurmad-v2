@@ -329,11 +329,11 @@ test('level-1 electronic: manual eDahab/ZAAD confirmed here clears "unconfirmed"
   assert.equal(up.status, 201, JSON.stringify(up.body));
   const outsider = await mkCashier(w);
   assert.equal((await upload(`/cashouts/${co.id}/attachments`, outsider.token, { document_type: 'merchant_statement' })).status, 404, 'another cashier cannot touch it');
-  // the district manager approves it now (acknowledged -> no override reason needed, no signed form)
-  const ap = await api('PUT', `/cashouts/${co.id}/approve`, { token: w.tokens.gudoomiye, body: {} });
-  assert.equal(ap.status, 200, JSON.stringify(ap.body));
+  // Behaviour change (fix round P2-3): the independent statement was the last missing piece,
+  // so attaching it completes the acknowledged handover by itself (no approver needed).
+  assert.equal(up.body.data.cashout_completed, true);
   const fin = await row(co.id);
-  assert.deepEqual([fin.status, fin.auto_approved, fin.ack_override_reason], ['approved', false, null]);
+  assert.deepEqual([fin.status, fin.auto_approved, fin.ack_override_reason], ['approved', true, null]);
 });
 
 // ---------------- acknowledgement + tolerance ----------------
@@ -485,11 +485,17 @@ test('maker-checker + IDOR: only the subject answers; cashier sees only his rece
   assert.equal((await api('GET', `/cashouts/${h2.r.data.id}/transactions`, { token: cashier.token })).status, 404);
   assert.equal((await api('GET', `/cashouts/${h2.r.data.id}/document.docx`, { token: cashier.token })).status, 404);
   assert.equal((await api('GET', `/cashouts/${co.id}/document.docx`, { token: cashier.token })).status, 200);
-  // a level-2 cashout is invisible to a cashier (even his own)
+  // Phase 3 (intended change): a dual-control level-2 cashout is visible to
+  // its SUBJECT cashier only (without deposit data); any other cashier gets 404.
   const l2 = await api('POST', '/cashouts', { token: w.tokens.head, body: { zone_id: w.zoneA.id, cashier_id: cashier.id, period_start: hourAgo(), period_end: soon(), cash_count: {} } });
   assert.equal(l2.status, 201, JSON.stringify(l2.body));
-  assert.equal((await api('GET', `/cashouts/${l2.data.id}`, { token: cashier.token })).status, 404);
-  assert.ok(!(await api('GET', '/cashouts', { token: cashier.token })).data.some((x) => x.id === l2.data.id));
+  const own = await api('GET', `/cashouts/${l2.data.id}`, { token: cashier.token });
+  assert.equal(own.status, 200);
+  assert.ok(!('deposit_status' in own.data) && !('tolerance_usd' in own.data));
+  assert.ok((await api('GET', '/cashouts', { token: cashier.token })).data.some((x) => x.id === l2.data.id));
+  const strangerCashier = await mkCashier(w);
+  assert.equal((await api('GET', `/cashouts/${l2.data.id}`, { token: strangerCashier.token })).status, 404);
+  assert.ok(!(await api('GET', '/cashouts', { token: strangerCashier.token })).data.some((x) => x.id === l2.data.id));
   // my-collectors: only his collectors
   const mc = await api('GET', '/cashouts/my-collectors', { token: cashier.token });
   assert.equal(mc.status, 200, JSON.stringify(mc.body));
@@ -636,13 +642,13 @@ test('level 2 unchanged: Head of Cashiers flow, summary and reports exclude leve
   assert.equal(rep.status, 200, JSON.stringify(rep.body));
   const repRows = rep.data.rows || rep.data;
   assert.ok(!JSON.stringify(repRows).includes(h.r.data.cashout_number));
-  // a level-2 cashout is still created exactly as before, ack not_required
+  // a level-2 cashout is created under dual control (phase 3): the cashier's ack is pending
   const l2 = await api('POST', '/cashouts', { token: w.tokens.head, body: { zone_id: w.zoneA.id, cashier_id: cashier.id, period_start: hourAgo(), period_end: soon(), cash_count: {} } });
   assert.equal(l2.status, 201, JSON.stringify(l2.body));
   const r2 = await row(l2.data.id);
-  assert.deepEqual([r2.level, r2.ack_status, r2.receiver_user_id], [2, 'not_required', null]);
-  // level-2 approval still needs the signed form
-  assert.equal((await api('PUT', `/cashouts/${l2.data.id}/approve`, { token: w.tokens.gudoomiye, body: {} })).body.error.code, 'SIGNED_DOCUMENT_REQUIRED');
+  assert.deepEqual([r2.level, r2.ack_status, r2.receiver_user_id], [2, 'pending', null]);
+  // level-2 approval needs the cashier's acknowledgement (no signed form any more)
+  assert.equal((await api('PUT', `/cashouts/${l2.data.id}/approve`, { token: w.tokens.gudoomiye, body: {} })).body.error.code, 'ACK_REQUIRED');
   // a collector can never be the subject of a level-2 cashout
   const bad = await api('POST', '/cashouts', { token: w.tokens.head, body: { zone_id: w.zoneA.id, cashier_id: sz.col.uid, period_start: hourAgo(), period_end: soon(), cash_count: {} } });
   assert.equal(bad.body.error.code, 'INVALID_CASHIER');
@@ -775,7 +781,8 @@ test('collector withdraws a dispute; the receiving cashier voids his own unanswe
   assert.equal((await api('PUT', `/cashouts/${h2.r.data.id}/void`, { token: cashier.token, body: { reason: 'counted wrongly' } })).status, 200);
   assert.equal((await row(h2.r.data.id)).status, 'voided');
   // never a level-2 cashout
-  const l2 = await api('POST', '/cashouts', { token: w.tokens.head, body: { zone_id: w.zoneA.id, cashier_id: cashier.id, period_start: hourAgo(), period_end: soon(), cash_count: {} } });
+  const l2 = await api('POST', '/cashouts', { token: w.tokens.head, body: { zone_id: w.zoneA.id, cashier_id: cashier.id, period_start: hourAgo(), period_end: soon(), cash_count: {}, handed_in_ids: [] } });
+  assert.equal(l2.status, 201, JSON.stringify(l2.body));
   assert.equal((await api('PUT', `/cashouts/${l2.data.id}/void`, { token: cashier.token, body: { reason: 'x' } })).status, 404);
 });
 

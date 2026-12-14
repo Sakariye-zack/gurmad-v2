@@ -4,7 +4,7 @@ import { useCompanyName } from '../../hooks/useSettings.js';
 import { LOGO_URL } from './InvoiceDocument.jsx';
 import { fmtDate, fmtDateTime } from './financeUtils.js';
 import { CURRENCIES, METHODS, fmtMoney, fmtDiff, fmtPair, varianceOf } from './cashoutUtils.js';
-import { isLevel1 } from './HandoverBits.jsx';
+import { isLevel1, isDual } from './HandoverBits.jsx';
 
 // The cashout as a paper document — on-screen preview and (portalled) the
 // only thing that prints. Same content as the server's Word document
@@ -21,6 +21,8 @@ export default function CashoutDocument({ cashout }) {
   const cd = cashout.count_detail;
   const live = (cashout.deposits || []).filter((d) => !d.voided_at);
   const l1 = isLevel1(cashout);
+  const dual = isDual(cashout);
+  const handedIn = b && b.handed_in && b.handed_in.items && b.handed_in.items.length ? b.handed_in : null;
   const cls = (d) => (d > 0 ? 'pos' : d < 0 ? 'neg' : '');
 
   return (
@@ -43,6 +45,7 @@ export default function CashoutDocument({ cashout }) {
       <div className="facts">
         <div><div className="lbl">{l1 ? t('ho.card.collector') : t('fin.cashier')}</div><div className="v">{cashout.cashier_name || `#${cashout.cashier_id}`}</div></div>
         {l1 && <div><div className="lbl">{t('ho.level')}</div><div className="v">{t('ho.level1')}</div></div>}
+        {dual && <div><div className="lbl">{t('ho.level')}</div><div className="v">{t('ho2.level2')}</div></div>}
         {l1 && <div><div className="lbl">{t('ho.card.receiver')}</div><div className="v">{cashout.receiver_name || `#${cashout.receiver_user_id}`}</div></div>}
         <div><div className="lbl">{t('co2.district')}</div><div className="v">{cashout.zone_name || '—'}</div></div>
         <div><div className="lbl">{t('co2.period')}</div><div className="v">{fmtDateTime(cashout.period_start)} – {fmtDateTime(cashout.period_end)}</div></div>
@@ -80,6 +83,23 @@ export default function CashoutDocument({ cashout }) {
         {b.debt?.count > 0 && <div className="small">{t('co2.debtNote', undefined, { n: b.debt.count })}</div>}
       </>)}
 
+      {handedIn && (<>
+        <h2>{t('ho2.doc.handedIn')}</h2>
+        <table>
+          <thead><tr><th>{t('fin.cashout_no')}</th><th>{t('ho2.doc.collector')}</th><th>USD</th><th>SLSH</th></tr></thead>
+          <tbody>
+            {handedIn.items.map((i) => (
+              <tr key={i.id}>
+                <td>{i.cashout_number}</td><td>{i.collector_name || `#${i.collector_id}`}</td>
+                <td>{fmtMoney(METHODS.reduce((a, m) => a + Number(i.lines.USD[m] || 0), 0), 'USD')}</td>
+                <td>{fmtMoney(METHODS.reduce((a, m) => a + Number(i.lines.SLSH[m] || 0), 0), 'SLSH')}</td>
+              </tr>
+            ))}
+            <tr className="tot"><td colSpan={2}>{t('ho2.form.handedInTotal')}</td><td>{fmtMoney(handedIn.totals.USD.total, 'USD')}</td><td>{fmtMoney(handedIn.totals.SLSH.total, 'SLSH')}</td></tr>
+          </tbody>
+        </table>
+      </>)}
+
       <h2>{t('fin.reconciliation')} (USD)</h2>
       <table>
         <tbody>
@@ -111,7 +131,7 @@ export default function CashoutDocument({ cashout }) {
         </table>
       </>)}
 
-      {cashout.status === 'approved' && !l1 && (<>
+      {cashout.status === 'approved' && !l1 && cashout.deposit_status !== undefined && (<>
         <h2>{t('co2.deposit')}</h2>
         <table>
           <tbody>
@@ -135,17 +155,19 @@ export default function CashoutDocument({ cashout }) {
       <h2>{t('fin.accountability')}</h2>
       <table>
         <tbody>
-          <tr><td>{l1 ? t('ho.countedBy') : t('fin.head_of_cashiers')}</td><td>{cashout.head_of_cashiers_name || `#${cashout.head_of_cashiers_id}`}</td></tr>
+          <tr><td>{l1 || dual ? t('ho.countedBy') : t('fin.head_of_cashiers')}</td><td>{cashout.head_of_cashiers_name || `#${cashout.head_of_cashiers_id}`}</td></tr>
           {l1 && <tr><td>{t('ho.card.answer')}</td><td>{cashout.ack_status === 'acknowledged' ? t('ho.ack.by', undefined, { name: cashout.acknowledged_by_name || `#${cashout.acknowledged_by}`, when: fmtDateTime(cashout.acknowledged_at) }) : cashout.ack_status === 'disputed' ? `${t('ho.ack.disputedAt', undefined, { when: fmtDateTime(cashout.disputed_at) })}${cashout.dispute_note ? ` — ${cashout.dispute_note}` : ''}` : t('ho.ack.waiting')}</td></tr>}
+          {dual && <tr><td>{t('ho2.doc.cashierAck')}</td><td>{cashout.ack_status === 'acknowledged' ? t('ho.ack.by', undefined, { name: cashout.acknowledged_by_name || `#${cashout.acknowledged_by}`, when: fmtDateTime(cashout.acknowledged_at) }) : cashout.ack_status === 'disputed' ? `${t('ho.ack.disputedAt', undefined, { when: fmtDateTime(cashout.disputed_at) })}${cashout.dispute_note ? ` — ${cashout.dispute_note}` : ''}` : t('ho2.card.cashierWaiting')}</td></tr>}
+          {dual && <tr><td>{t('ho2.doc.second')}</td><td>{cashout.second_confirmer_id ? `${cashout.second_confirmer_name || `#${cashout.second_confirmer_id}`} · ${fmtDateTime(cashout.second_confirmed_at)}${cashout.second_confirm_note ? ` — ${cashout.second_confirm_note}` : ''}` : cashout.dual_override_reason ? `${t('ho2.card.secondSkipped')}: ${cashout.dual_override_reason}` : t('ho2.card.secondWaiting')}</td></tr>}
           <tr><td>{t('fin.prepared_by')}</td><td>{cashout.created_by_name || `#${cashout.created_by}`}</td></tr>
-          <tr><td>{t('fin.approved_by')}</td><td>{cashout.status === 'approved' ? (cashout.auto_approved ? t('ho.card.autoApproved', undefined, { when: fmtDateTime(cashout.approved_at) }) : `${cashout.approved_by_name || `#${cashout.approved_by}`} · ${fmtDateTime(cashout.approved_at)}${cashout.ack_override_reason ? ` (${cashout.ack_override_reason})` : ''}`) : t('fin.not_yet_approved')}</td></tr>
+          <tr><td>{t('fin.approved_by')}</td><td>{cashout.status === 'approved' ? (cashout.auto_approved ? (dual ? `${t('ho2.chip.autoApproved')} · ${fmtDateTime(cashout.approved_at)}` : t('ho.card.autoApproved', undefined, { when: fmtDateTime(cashout.approved_at) })) : `${cashout.approved_by_name || `#${cashout.approved_by}`} · ${fmtDateTime(cashout.approved_at)}${cashout.ack_override_reason ? ` (${cashout.ack_override_reason})` : ''}`) : t('fin.not_yet_approved')}</td></tr>
         </tbody>
       </table>
 
       <div className="sig">
-        <div>{l1 ? t('ho.sig.collector') : t('fin.cashier_signature')}</div>
-        <div>{l1 ? t('ho.sig.cashier') : t('fin.head_of_cashiers_signature')}</div>
-        <div>{t('co2.doc.approverSignature')}</div>
+        <div>{l1 ? t('ho.sig.collector') : dual ? t('ho2.sig.cashier') : t('fin.cashier_signature')}</div>
+        <div>{l1 ? t('ho.sig.cashier') : dual ? t('ho2.sig.first') : t('fin.head_of_cashiers_signature')}</div>
+        <div>{dual ? t('ho2.sig.second') : t('co2.doc.approverSignature')}</div>
       </div>
       <div className="foot"><span><b>{company}</b> · {t('fin.m.systemDoc')}</span><span>{cashout.cashout_number}</span></div>
     </div>

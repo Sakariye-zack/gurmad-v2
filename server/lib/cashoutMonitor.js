@@ -12,6 +12,12 @@
 //     sent to the RECEIVING CASHIER only (kind handover_ack_overdue).
 //     Pending-overdue (1.) skips those: until the collector answers there
 //     is nothing for an approver to do.
+//  6. (phase 3) a dual-control level-2 cashout still waiting for the
+//     cashier's acknowledgement (kind cashout2_ack_overdue, to the cashier)
+//     or for the second finance officer's confirmation (kind
+//     cashout2_second_overdue, to the other finance officers + admins) more
+//     than 24 h after creation. Pending-overdue (1.) only covers a level 2
+//     that is ready for / disputed to an approver.
 // Rows older than 60 days are pruned from cashout_alerts_sent.
 // Recipients: active admins + active heads of cashiers. Each item alerts at
 // most once per company-local day (cashout_alerts_sent), so the hourly tick
@@ -19,6 +25,7 @@
 // checkOnce itself and unit-tests planCashoutAlerts).
 const { pool } = require('../db');
 const { createStaffNotification, logNotificationFailure, bilingual } = require('./staffNotifications');
+const { listPendingLevel2, financeOfficers, activeAdmins, listOrphanedLevel1 } = require('./cashout2');
 const { listUncoveredPayments, planCashoutAlerts, PENDING_OVERDUE_HOURS, listStaleFieldUnverified, listPendingAcknowledgements, ACK_PENDING_HOURS } = require('./cashoutCalculations');
 const FIELD_UNVERIFIED_HOURS = 24;
 const { getTimezone, localParts } = require('./autoBilling');
@@ -71,6 +78,27 @@ function payloadFor(alert) {
       body: bilingual(`Ururiye ${alert.collector_name} weli ma xaqiijin ama ma diidin wareejinta ${alert.cashout_number}. Xasuuso inuu ka jawaabo app-ka.`, `Collector ${alert.collector_name} has not confirmed or disputed handover ${alert.cashout_number} yet. Remind him to answer it in the collector app.`),
     };
   }
+  if (alert.kind === 'cashout2_ack_overdue') {
+    return {
+      eventType: 'cashout2.ack_overdue', entityType: 'cashout', entityId: alert.ref_id,
+      title: bilingual(`Cashout ${alert.cashout_number}: weli ma xaqiijin in ka badan 24 saac`, `Cashout ${alert.cashout_number}: not confirmed for over 24 h`),
+      body: bilingual(`Fadlan xaqiiji ama diid lacagta aad u wareejisay Maaliyadda (${alert.cashout_number}).`, `Please confirm or dispute the cash you handed to Finance (${alert.cashout_number}).`),
+    };
+  }
+  if (alert.kind === 'cashout2_second_overdue') {
+    return {
+      eventType: 'cashout2.second_overdue', entityType: 'cashout', entityId: alert.ref_id,
+      title: bilingual(`Cashout ${alert.cashout_number}: xaqiijinta labaad way daahday`, `Cashout ${alert.cashout_number}: second confirmation overdue`),
+      body: bilingual(`Cashout ${alert.cashout_number} wuxuu sugayaa xaqiijinta labaad ee maaliyadda in ka badan 24 saac.`, `Cashout ${alert.cashout_number} has awaited the second finance confirmation for over 24 hours.`),
+    };
+  }
+  if (alert.kind === 'handover_receiver_inactive') {
+    return {
+      eventType: 'cashout.handover_receiver_inactive', entityType: 'cashout', entityId: alert.ref_id,
+      title: bilingual(`Wareejinta ${alert.cashout_number}: cashier-kii qaatay ma shaqeeyo`, `Handover ${alert.cashout_number}: the receiving cashier is inactive`),
+      body: bilingual(`Wareejinta ${alert.cashout_number} waa la ansixiyay laakiin cashier-kii qaatay (${alert.receiver_name}) waa naafo; lacagtu ma gaari karto Maaliyadda. Dib u magacaw qaataha.`, `Handover ${alert.cashout_number} is approved but its receiving cashier (${alert.receiver_name}) is inactive, so the cash cannot reach Finance. Reassign the receiver.`),
+    };
+  }
   if (alert.kind === 'pending_overdue') {
     return {
       eventType: 'cashout.pending_overdue', entityType: 'cashout', entityId: alert.ref_id,
@@ -89,7 +117,12 @@ function payloadFor(alert) {
 async function checkOnce(now = new Date()) {
   const today = localParts(now, await getTimezone()).date;
   const pending = (await pool.query(
-    `SELECT id, cashout_number, created_at FROM cashouts WHERE status = 'pending' AND (level = 2 OR ack_status <> 'pending') ORDER BY id`)).rows;
+    `SELECT id, cashout_number, created_at FROM cashouts
+     WHERE status = 'pending' AND (
+       (level = 1 AND ack_status <> 'pending')
+       OR (level = 2 AND NOT dual_control)
+       OR (level = 2 AND dual_control AND (ack_status = 'disputed' OR (ack_status = 'acknowledged' AND second_confirmer_id IS NOT NULL))))
+     ORDER BY id`)).rows;
   const uncovered = await listUncoveredPayments();
   const deposits = (await pool.query(
     `SELECT d.id, d.cashout_id, d.deposited_at, co.cashout_number FROM cashout_deposits d JOIN cashouts co ON co.id = d.cashout_id
@@ -107,6 +140,22 @@ async function checkOnce(now = new Date()) {
     if (sentKeys.has(key)) continue;
     plan.push({ key, kind: 'handover_ack_overdue', ref_id: h.id, cashout_number: h.cashout_number, collector_name: h.collector_name, receiver_id: h.receiver_user_id });
   }
+  for (const c of await listPendingLevel2({ hours: 24 })) {
+    if (c.ack_status === 'pending') {
+      const key = `cashout2_ack_overdue:${c.id}:${today}`;
+      if (!sentKeys.has(key)) plan.push({ key, kind: 'cashout2_ack_overdue', ref_id: c.id, cashout_number: c.cashout_number, cashier_id: c.cashier_id });
+    }
+    if (!c.second_confirmer_id && c.ack_status !== 'disputed') {
+      const key = `cashout2_second_overdue:${c.id}:${today}`;
+      if (!sentKeys.has(key)) plan.push({ key, kind: 'cashout2_second_overdue', ref_id: c.id, cashout_number: c.cashout_number, cashier_id: c.cashier_id, creator_id: c.created_by });
+    }
+  }
+  // Approved, unsettled level-1 cash whose receiving cashier is no longer active
+  // can never be handed on — admins must reassign the receiver.
+  for (const o of await listOrphanedLevel1()) {
+    const key = `handover_receiver_inactive:${o.id}:${today}`;
+    if (!sentKeys.has(key)) plan.push({ key, kind: 'handover_receiver_inactive', ref_id: o.id, cashout_number: o.cashout_number, receiver_name: o.receiver_name });
+  }
   const to = await recipients();
   let sent = 0;
   for (const alert of plan) {
@@ -116,7 +165,14 @@ async function checkOnce(now = new Date()) {
     // A handover reminder goes to its receiving cashier only (if active).
     const ackTo = alert.kind === 'handover_ack_overdue'
       ? (await pool.query('SELECT id FROM v2_users WHERE id = $1 AND is_active = TRUE', [alert.receiver_id])).rows.map((x) => x.id) : null;
-    const targets = ackTo || [...new Set([...to, ...extra])];
+    let targets = ackTo || [...new Set([...to, ...extra])];
+    if (alert.kind === 'cashout2_ack_overdue') {
+      targets = (await pool.query('SELECT id FROM v2_users WHERE id = $1 AND is_active = TRUE', [alert.cashier_id])).rows.map((x) => x.id);
+    } else if (alert.kind === 'handover_receiver_inactive') {
+      targets = await activeAdmins();
+    } else if (alert.kind === 'cashout2_second_overdue') {
+      targets = await financeOfficers([alert.creator_id, alert.cashier_id]);
+    }
     for (const id of targets) {
       try { await createStaffNotification({ recipientId: id, ...payloadFor(alert) }); delivered += 1; } catch (e) { logNotificationFailure(alert.kind, e); }
     }

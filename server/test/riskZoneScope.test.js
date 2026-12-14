@@ -5,7 +5,7 @@
 // zone and company-wide roles behave exactly as before.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { api, db, setupWorld, createInvoice, insertUser, tokenFor } = require('./helpers');
+const { api, db, setupWorld, createInvoice, insertUser, tokenFor, confirmDual } = require('./helpers');
 const zs = require('../lib/zoneScope');
 
 const iso = (ms) => new Date(ms).toISOString();

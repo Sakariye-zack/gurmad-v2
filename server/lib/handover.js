@@ -89,9 +89,21 @@ async function listForCollector(userId, client = pool) {
 // Exactly balanced: every currency's counted total equals its expected total
 // within that currency's rounding (CURRENCY_EPS) — shortage AND surplus.
 function isExactlyBalanced(row) {
-  const t = row.breakdown && row.breakdown.totals;
+  const b = row.breakdown;
+  const t = b && b.totals;
   if (!t) return false;
-  return ['USD', 'SLSH'].every((cur) => Math.abs(Number((t[cur] && t[cur].diff) || 0)) <= CURRENCY_EPS[cur]);
+  if (row.variance_status && row.variance_status !== 'balanced') return false;
+  if (Math.abs(Number(b.gross_shortage_usd || 0)) > CURRENCY_EPS.USD) return false;
+  for (const cur of ['USD', 'SLSH']) {
+    if (Math.abs(Number((t[cur] && t[cur].diff) || 0)) > CURRENCY_EPS[cur]) return false;
+    // Every method line must balance on its own: cash surplus can never
+    // offset an electronic (or other method) shortfall.
+    const lines = (b.currencies && b.currencies[cur]) || {};
+    for (const m of Object.keys(lines)) {
+      if (Math.abs(Number((lines[m] && lines[m].diff) || 0)) > CURRENCY_EPS[cur]) return false;
+    }
+  }
+  return true;
 }
 
 // The totals the collector confirms must equal the stored counted totals.
@@ -265,4 +277,26 @@ async function withdrawDispute(user, id) {
   return { ok: true, data: shapeForCollector(updated) };
 }
 
-module.exports = { districtApprovers, listForCollector, acknowledge, dispute, withdrawDispute, shapeForCollector, NOTE_MIN, NOTE_MAX };
+
+// Re-checks a collector-acknowledged level-1 handover after a merchant
+// statement was attached: when nothing blocks any more it completes. Runs in
+// the caller's transaction (row locked and fresh). Returns { row, completed }.
+async function completeIfReadyLevel1(client, row) {
+  if (row.status !== 'pending' || row.ack_status !== 'acknowledged' || row.needs_admin || !isExactlyBalanced(row)) return { row, completed: false };
+  if (needsStatement(row)) {
+    const st = await client.query(
+      `SELECT 1 FROM cashout_attachments WHERE cashout_id = $1 AND kind = 'statement' AND voided_at IS NULL
+         AND uploaded_by IS NOT NULL AND uploaded_by <> ALL($2::int[]) LIMIT 1`,
+      [row.id, [row.receiver_user_id, row.created_by, row.head_of_cashiers_id, row.cashier_id].filter((x) => x != null)]);
+    if (!st.rows.length) return { row, completed: false };
+  }
+  if (await hasOverlappingCashout(row.cashier_id, row.period_start, row.period_end, client, row.id)) return { row, completed: false };
+  const updated = (await client.query(
+    `UPDATE cashouts SET status = 'approved', approved_at = NOW(), approved_by = NULL, auto_approved = TRUE, rejection_reason = NULL, updated_at = NOW()
+     WHERE id = $1 RETURNING *`, [row.id])).rows[0];
+  await auditTx(client, { actorId: null, actorUsername: 'system', action: 'cashout.auto_approved_on_acknowledgement', entityId: row.id,
+    before: { status: 'pending' }, after: { status: 'approved', counted_by: row.head_of_cashiers_id, receiver_user_id: row.receiver_user_id, acknowledged_by: row.acknowledged_by, cashout_number: row.cashout_number, trigger: 'statement_uploaded' } });
+  return { row: updated, completed: true };
+}
+
+module.exports = { completeIfReadyLevel1, auditTx, isExactlyBalanced, totalsMatch, districtApprovers, listForCollector, acknowledge, dispute, withdrawDispute, shapeForCollector, NOTE_MIN, NOTE_MAX };
