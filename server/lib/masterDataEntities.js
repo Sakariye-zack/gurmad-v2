@@ -261,6 +261,8 @@ const EXPORT_ENTITIES = {
       const params = []; const where = [];
       if (zoneId !== null) { params.push(zoneId); where.push(`c.zone_id = $${params.length}`); }
       if (filters.status) { params.push(filters.status); where.push(`c.status = $${params.length}`); }
+      // Collector registrations awaiting a decision are not master data until approved.
+      else where.push(`c.status NOT IN ('pending', 'rejected')`);
       if (filters.customer_type) { params.push(filters.customer_type); where.push(`c.customer_type = $${params.length}`); }
       const sql = `SELECT c.customer_number, c.customer_type, c.name, c.business_name, c.phone, c.alternate_phone, c.whatsapp, c.email,
         c.address_line, c.sub_zone, c.door_number, c.lat, c.lng, c.commercial_shift, c.collection_frequency, c.collection_mode, c.fee, c.status,

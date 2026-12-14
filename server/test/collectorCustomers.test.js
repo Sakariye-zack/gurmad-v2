@@ -672,3 +672,58 @@ test('registration options: collector only; own Sub Zones, allowed type, approve
   const b = await api('GET', '/collection-sync/customers/options', { token: bare.token });
   assert.equal(b.data.routes[0].has_approver, false, 'a Sub Zone without a cashier or leader is flagged');
 });
+
+// ---------------------------------------------------------------- security review follow-ups
+test('review: an unapproved registration is not readable by id outside the approval scope, not searchable, not exported, not bulk-movable', async () => {
+  const w = await setupWorld();
+  const cashier = await mkCashier(w);
+  const outsider = await mkCashier(w);
+  const sz = await mkSub(w, { cashier });
+  const other = await mkSub(w, { cashier: outsider });
+  const c = await register(sz, { name: 'ReviewZed Pending ' + next() });
+  const get = (token, id = c.id) => api('GET', `/customers/${id}`, { token });
+  // Approvers in scope read it; everyone else is refused (collector, accountant, cashier of another Sub Zone).
+  assert.equal((await get(w.tokens.admin)).status, 200);
+  assert.equal((await get(w.tokens.gudoomiye)).status, 200);
+  assert.equal((await get(cashier.token)).status, 200);
+  assert.equal((await get(outsider.token)).status, 403, 'cashier of another Sub Zone');
+  assert.equal((await get(sz.token)).status, 403, 'the collector reads it through his own endpoint only');
+  assert.equal((await get(other.token)).status, 403, 'another collector');
+  assert.equal((await get(w.tokens.accountant)).status, 403);
+  // Search never returns it (any role).
+  for (const t of [w.tokens.admin, cashier.token, w.tokens.gudoomiye]) {
+    const s = await api('GET', `/search?q=${encodeURIComponent(c.name)}`, { token: t });
+    assert.equal(s.status, 200);
+    assert.ok(!s.data.customers.some((x) => x.id === c.id), 'pending customer found by global search');
+  }
+  // Master-data export skips it by default.
+  const exp = await fetch(process.env.TEST_BASE + '/api/v2/master-data/customers/export', { headers: { Authorization: 'Bearer ' + w.tokens.admin } });
+  assert.equal(exp.status, 200);
+  const csv = await exp.text();
+  assert.ok(csv.includes('Customer') && !csv.includes(c.name), 'pending customer exported');
+  // Bulk Sub Zone assignment skips it.
+  const mv = await api('POST', '/customers/bulk/assign-subzone', { token: w.tokens.admin, body: { customer_ids: [c.id], route_id: other.route.id } });
+  assert.equal(mv.status, 200, JSON.stringify(mv.body));
+  assert.deepEqual(mv.data.skipped, [{ id: c.id, reason: 'not_approved' }]);
+  assert.equal((await row(c.id)).route_id, sz.route.id);
+  // Once approved it is a regular customer, readable and searchable.
+  assert.equal((await approve(cashier.token, c.id, { fee: 5 })).status, 200);
+  assert.equal((await get(w.tokens.accountant)).status, 200);
+});
+
+test('review: a rejected registration cannot come back with a number another customer has taken since', async () => {
+  const w = await setupWorld();
+  const cashier = await mkCashier(w);
+  const sz = await mkSub(w, { cashier });
+  const a = await register(sz);
+  const aPhone = (await row(a.id)).phone;
+  assert.equal((await reject(cashier.token, a.id)).status, 200);
+  // Rejected numbers are free: another customer registers with it.
+  const b = await register(sz, { phone: aPhone });
+  assert.equal(b.status, 'pending');
+  // Fixing only the name must not put a duplicate back in the queue.
+  const r = await api('PUT', `/collection-sync/customers/${a.id}`, { token: sz.token, body: { name: 'Fixed Name ' + next() } });
+  assert.equal(r.status, 409, JSON.stringify(r.body));
+  assert.equal(r.body.error.code, 'DUPLICATE_CUSTOMER');
+  assert.equal((await row(a.id)).status, 'rejected');
+});

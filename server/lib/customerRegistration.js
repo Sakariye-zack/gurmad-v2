@@ -416,7 +416,12 @@ async function editRegistration({ user, customerId, body }) {
     const changed = Object.keys(patch).filter((k) => String(before[k] ?? '') !== String(patch[k]));
     if (!changed.length && before.status === STATUS_PENDING) { await client.query('ROLLBACK'); return { kind: 'ok', unchanged: true, customer: registrantView((await pool.query(`${VIEW_SELECT} WHERE c.id = $1`, [customerId])).rows[0]) }; }
     if (!changed.length) { await client.query('ROLLBACK'); return fail(400, 'NO_CHANGE', 'Fix what the office asked for before sending it again.'); }
-    if (patch.phone !== undefined && await phoneTaken(client, [canon[0]], customerId)) { await client.query('ROLLBACK'); return DUPLICATE(); }
+    // Back in the queue: EVERY number it carries must be free again (a rejected
+    // registration was outside the duplicate check, so another customer may have
+    // taken its number since), not only a number changed in this edit.
+    const carried = [patch.phone !== undefined ? canon[0] : canonicalPhone(before.phone), canonicalPhone(before.alternate_phone), canonicalPhone(before.whatsapp)];
+    await lockPhones(client, carried);
+    if (await phoneTaken(client, carried, customerId)) { await client.query('ROLLBACK'); return DUPLICATE(); }
     const keys = changed;
     const sets = keys.map((k, i) => `${k} = $${i + 1}`);
     const values = keys.map((k) => patch[k]);
@@ -664,5 +669,5 @@ async function rejectRegistration({ user, customerId, body }) {
 module.exports = {
   STATUS_PENDING, STATUS_REJECTED, UNAPPROVED_STATUSES, UNAPPROVED_SQL, REASON_MIN, REASON_MAX,
   validateRegistrationInput, registrationOptions, registerCustomer, editRegistration, listOwn, listPending, countPending,
-  approveRegistration, rejectRegistration, resolveApproverScope, scopeCondition, loadCollectorContext, loadApprovers,
+  approveRegistration, rejectRegistration, resolveApproverScope, scopeCondition, inScope, loadCollectorContext, loadApprovers,
 };

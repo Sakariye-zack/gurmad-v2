@@ -46,7 +46,7 @@ router.get('/', authenticateToken, async (req, res) => {
     // (customers.js has no VIEW_ROLES gate), zone-scoped the same way.
     {
       const params = [like];
-      let where = `(c.name ILIKE $1 OR c.business_name ILIKE $1 OR c.phone ILIKE $1 OR c.customer_number ILIKE $1)`;
+      let where = `(c.name ILIKE $1 OR c.business_name ILIKE $1 OR c.phone ILIKE $1 OR c.customer_number ILIKE $1) AND c.status NOT IN ('pending', 'rejected')`;
       if (billingZoneId === NO_ZONE) where += ' AND FALSE';
       else if (billingZoneId !== null) { params.push(billingZoneId); where += ` AND c.zone_id = $${params.length}`; }
       const r = await pool.query(

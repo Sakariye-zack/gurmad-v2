@@ -726,6 +726,7 @@ router.post('/bulk/assign-subzone', authenticateToken, requireRole('admin', 'gud
       if (!c) { skipped.push({ id, reason: 'not_found' }); continue; }
       if (scoped && c.zone_id !== myZoneId) { skipped.push({ id, reason: 'out_of_scope' }); continue; }
       if (c.status === 'archived') { skipped.push({ id, reason: 'archived' }); continue; }
+      if (registration.UNAPPROVED_STATUSES.includes(c.status)) { skipped.push({ id, reason: 'not_approved' }); continue; }
       if (c.zone_id !== route.zone_id) { skipped.push({ id, reason: 'district_mismatch' }); continue; }
       if (c.route_id === route.id && c.group_id === route.group_id) { skipped.push({ id, reason: 'already_assigned' }); continue; }
       if (emp) {
@@ -921,6 +922,12 @@ router.get('/:id', authenticateToken, async (req, res) => {
     if (myZoneId !== null && result.rows[0].zone_id !== myZoneId) {
       // Closes the current system's IDOR finding — detail is scoped exactly
       // like the list, not just role-gated.
+      return res.status(403).json({ error: { message: 'You do not have access to this customer.', code: 'FORBIDDEN' } });
+    }
+    // A collector registration awaiting a decision (or declined) is visible only to
+    // the people who decide it, inside their approval scope — never by guessing an id.
+    if (registration.UNAPPROVED_STATUSES.includes(result.rows[0].status)
+      && !registration.inScope(await registration.resolveApproverScope(req.user), result.rows[0])) {
       return res.status(403).json({ error: { message: 'You do not have access to this customer.', code: 'FORBIDDEN' } });
     }
     res.json({ data: result.rows[0] });
