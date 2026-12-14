@@ -39,18 +39,27 @@ export function NewMovementModal({ kind, open, onClose, onDone }) {
 
   const m = meta.data?.data;
   const cats = m?.categories || [];
-  const set = (patch) => setF((x) => ({ ...x, ...patch }));
+  // Editing a field clears its own validation message (it used to linger until the next Save).
+  const set = (patch) => {
+    setF((x) => ({ ...x, ...patch }));
+    setErrors((e) => {
+      const next = { ...e };
+      for (const k of Object.keys(patch)) delete next[k];
+      if ('currency' in patch) delete next.amount;
+      return next;
+    });
+  };
   const threshold = m?.dual_threshold_usd;
 
   function validate() {
     const e = {};
-    if (isExpense && !f.category_id) e.category_id = t('common.required', 'Required');
+    if (isExpense && !f.category_id) e.category_id = t('fin3.form.categoryRequired');
     const amt = f.amount.trim();
-    if (!AMOUNT_RE.test(amt) || Number(amt) <= 0) e.amount = t('fin3.form.amount');
-    else if (f.currency === 'SLSH' && amt.includes('.')) e.amount = 'SLSH: 0 decimals';
-    if (f.party.trim().length < 2) e.party = t('common.required', 'Required');
+    if (!AMOUNT_RE.test(amt) || Number(amt) <= 0) e.amount = t('fin3.form.amountInvalid');
+    else if (f.currency === 'SLSH' && amt.includes('.')) e.amount = t('fin3.form.amountSlsh');
+    if (f.party.trim().length < 2) e.party = t(isExpense ? 'fin3.form.payeeRequired' : 'fin3.form.payerRequired');
     if (f.reason.trim().length < 5) e.reason = t('fin3.form.reasonHint');
-    if (!f.date || f.date > todayIso()) e.date = t('fin3.form.date');
+    if (!f.date || f.date > todayIso()) e.date = t('fin3.form.dateInvalid');
     if (isExpense) { const p = receiptProblem(f.file, t); if (p) e.file = p; }
     setErrors(e);
     return Object.keys(e).length === 0;
