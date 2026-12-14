@@ -640,4 +640,63 @@ async function buildInvoiceHtml(invoice) {
 </div></body></html>`;
 }
 
-module.exports = { buildCashoutDocx, buildInvoiceDocx, buildInvoiceHtml, customerContext };
+// Collector money chain, phase 4 — the owner's finance report (Word). Same
+// letterhead / tables as the cashout document; every figure comes from the
+// ledger report (lib/financeReports.js), nothing is recomputed here.
+async function buildFinanceReportDocx(report, { generatedBy = null } = {}) {
+  const branding = await getCompanyBranding();
+  const s = report.summary;
+  const cur = (o, c) => o.currencies[c];
+  const m2 = (v, c) => money(v, c);
+  const summaryRows = [
+    ['Opening balance', m2(s.currencies.USD.opening, 'USD'), m2(s.currencies.SLSH.opening, 'SLSH')],
+    ['Income from cashouts', m2(s.currencies.USD.income_cashout, 'USD'), m2(s.currencies.SLSH.income_cashout, 'SLSH')],
+    ['Other income', m2(s.currencies.USD.income_other, 'USD'), m2(s.currencies.SLSH.income_other, 'SLSH')],
+    ['Expenses', m2(s.currencies.USD.expenses, 'USD'), m2(s.currencies.SLSH.expenses, 'SLSH')],
+    ['Adjustments', m2(s.currencies.USD.adjustments, 'USD'), m2(s.currencies.SLSH.adjustments, 'SLSH')],
+    ['Net movement', { text: m2(s.currencies.USD.net, 'USD'), bold: true }, { text: m2(s.currencies.SLSH.net, 'SLSH'), bold: true }],
+    ['Closing balance', { text: m2(s.currencies.USD.closing, 'USD'), bold: true, color: BRAND_DEEP }, { text: m2(s.currencies.SLSH.closing, 'SLSH'), bold: true, color: BRAND_DEEP }],
+  ];
+  const periodRows = report.periods.map((p) => [
+    p.period_start === p.period_end ? fmtDate(p.period_start) : `${fmtDate(p.period_start)} – ${fmtDate(p.period_end)}`,
+    m2(cur(p, 'USD').income, 'USD'), m2(cur(p, 'USD').expenses, 'USD'), m2(cur(p, 'USD').closing, 'USD'),
+    m2(cur(p, 'SLSH').income, 'SLSH'), m2(cur(p, 'SLSH').expenses, 'SLSH'), m2(cur(p, 'SLSH').closing, 'SLSH'),
+  ]);
+  const catMap = new Map();
+  for (const c of report.expenses_by_category) {
+    const e = catMap.get(c.category_id) || { name: c.name_en, USD: 0, SLSH: 0 };
+    e[c.currency] += c.amount;
+    catMap.set(c.category_id, e);
+  }
+  const catRows = [...catMap.values()].map((c) => [c.name, m2(c.USD, 'USD'), m2(c.SLSH, 'SLSH')]);
+  const districtRows = (report.by_district || []).map((d) => [
+    d.zone_name || 'Company-wide', m2(d.currencies.USD.income, 'USD'), m2(d.currencies.USD.expenses, 'USD'), m2(d.currencies.USD.closing, 'USD'),
+    m2(d.currencies.SLSH.income, 'SLSH'), m2(d.currencies.SLSH.expenses, 'SLSH'), m2(d.currencies.SLSH.closing, 'SLSH'),
+  ]);
+  const children = [
+    ...letterhead(branding, {
+      title: 'Finance report', number: `${fmtDate(report.from)} – ${fmtDate(report.to)}`,
+      lines: [`Grouped by ${report.group}`, `Generated ${new Date(report.generated_at).toLocaleString()}${generatedBy ? ` by ${generatedBy}` : ''}`],
+    }),
+    sectionTitle('Summary'),
+    gridTable(['', 'USD', 'SLSH'], summaryRows, [40, 30, 30]),
+    ...(s.converted_usd && s.converted_usd.closing !== null ? [new Paragraph({
+      spacing: { before: 100 }, children: [new TextRun({ text: `Closing balance in USD (both currencies): ${money(s.converted_usd.closing, 'USD')}. ${s.rate_note ? s.rate_note.note : ''}`, size: 17, color: MUTED, italics: true })],
+    })] : []),
+    sectionTitle(`By ${report.group}`),
+    ...(periodRows.length ? [gridTable(['Period', 'Income USD', 'Expenses USD', 'Closing USD', 'Income SLSH', 'Expenses SLSH', 'Closing SLSH'], periodRows, [22, 13, 13, 13, 13, 13, 13])]
+      : [new Paragraph({ children: [new TextRun({ text: 'No movements in this period.', italics: true, color: MUTED })] })]),
+    sectionTitle('Expenses by category'),
+    ...(catRows.length ? [gridTable(['Category', 'USD', 'SLSH'], catRows, [50, 25, 25])]
+      : [new Paragraph({ children: [new TextRun({ text: 'No expenses in this period.', italics: true, color: MUTED })] })]),
+    ...(districtRows.length ? [sectionTitle('By district'), gridTable(['District', 'Income USD', 'Expenses USD', 'Closing USD', 'Income SLSH', 'Expenses SLSH', 'Closing SLSH'], districtRows, [22, 13, 13, 13, 13, 13, 13])] : []),
+    ...(report.awaiting_second_confirmation && report.awaiting_second_confirmation.count > 0 ? [new Paragraph({
+      spacing: { before: 200 }, children: [new TextRun({ text: `${report.awaiting_second_confirmation.count} expense(s) (about ${money(report.awaiting_second_confirmation.amount_usd, 'USD')}) are still awaiting their second confirmation and are NOT in the figures above.`, bold: true, color: 'B45309', size: 18 })],
+    })] : []),
+    ...footer(branding, 'System-generated finance report - source: the finance ledger'),
+  ];
+  const doc = new Document({ styles: DOC_STYLES, sections: [{ properties: PAGE, children }] });
+  return Packer.toBuffer(doc);
+}
+
+module.exports = { buildCashoutDocx, buildInvoiceDocx, buildInvoiceHtml, buildFinanceReportDocx, customerContext };

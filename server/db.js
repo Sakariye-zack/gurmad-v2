@@ -2198,6 +2198,7 @@ async function runMigrations() {
   await runCollectorMoneyMigrations();
   await runCashoutLevel1Migrations();
   await runCashoutLevel2Migrations();
+  await runFinanceLedgerMigrations();
 }
 
 // ============================================================
@@ -2298,6 +2299,142 @@ async function runCashoutLevel2Migrations() {
   await pool.query(`DROP TRIGGER IF EXISTS trg_cashouts_settle_guard ON cashouts;`);
   await pool.query(`CREATE TRIGGER trg_cashouts_settle_guard BEFORE INSERT OR UPDATE OF settled_in_cashout_id, status ON cashouts
     FOR EACH ROW WHEN (NEW.settled_in_cashout_id IS NOT NULL) EXECUTE FUNCTION cashouts_settle_guard();`);
+}
+
+// ============================================================
+// Collector money chain, phase 4 — finance ledger, expenses, owner reports.
+// Additive and idempotent. The Head of Finance team holds income AND
+// expenses and reports to the owner (admin).
+//   finance_expense_categories  admin-managed list (soft-deactivated, never deleted)
+//   finance_expenses            money OUT: category, amount, currency, payee, reason,
+//                               expense date, receipt (finance_expense_attachments).
+//                               amount_usd + the exchange rate used are frozen at
+//                               record time. Above the dual threshold (company_settings
+//                               .finance_expense_dual_threshold_usd, default 50) the
+//                               row waits in 'pending_second' for a DIFFERENT finance
+//                               user; at or below it it is 'recorded' straight away.
+//   finance_other_income        manual money IN (same maker-checker, same threshold)
+//   finance_adjustments         admin-only signed correction with a reason
+//   finance_ledger_entries      APPEND-ONLY cash ledger (a trigger refuses UPDATE and
+//                               DELETE): approved level-2 cashouts, confirmed expenses /
+//                               other income, adjustments, and compensating entries for
+//                               voids. Balance per currency = SUM(amount).
+// ============================================================
+function financeMovementTableSql(table, partyCol, dateCol, extra) {
+  return `
+    CREATE TABLE IF NOT EXISTS ${table} (
+      id SERIAL PRIMARY KEY,
+      ref_number VARCHAR(20) UNIQUE NOT NULL,
+      ${extra}
+      amount NUMERIC(16,2) NOT NULL CHECK (amount > 0),
+      currency VARCHAR(4) NOT NULL CHECK (currency IN ('USD', 'SLSH')),
+      amount_usd NUMERIC(18,6) NOT NULL CHECK (amount_usd > 0),
+      exchange_rate NUMERIC,
+      exchange_rate_id INTEGER REFERENCES exchange_rates(id) ON DELETE RESTRICT,
+      ${partyCol} VARCHAR(150) NOT NULL,
+      reason TEXT NOT NULL,
+      ${dateCol} DATE NOT NULL,
+      requires_second BOOLEAN NOT NULL,
+      threshold_usd NUMERIC(12,2) NOT NULL,
+      status VARCHAR(20) NOT NULL CHECK (status IN ('recorded', 'pending_second', 'confirmed', 'voided')),
+      recorded_by INTEGER NOT NULL,
+      second_confirmer_id INTEGER,
+      second_confirmed_at TIMESTAMPTZ,
+      second_confirm_note TEXT,
+      dual_override_reason TEXT,
+      voided_by INTEGER,
+      voided_at TIMESTAMPTZ,
+      voided_reason TEXT,
+      zone_id INTEGER REFERENCES zones(id) ON DELETE RESTRICT,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      CONSTRAINT ${table}_confirmed_has_confirmer CHECK (status <> 'confirmed' OR second_confirmer_id IS NOT NULL),
+      CONSTRAINT ${table}_distinct_confirmer CHECK (second_confirmer_id IS NULL OR second_confirmer_id <> recorded_by OR dual_override_reason IS NOT NULL),
+      CONSTRAINT ${table}_voided_has_reason CHECK (status <> 'voided' OR (voided_by IS NOT NULL AND voided_at IS NOT NULL AND voided_reason IS NOT NULL))
+    );`;
+}
+
+async function runFinanceLedgerMigrations() {
+  await pool.query(`ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS finance_expense_dual_threshold_usd NUMERIC(12,2);`);
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS finance_expense_categories (
+      id SERIAL PRIMARY KEY,
+      name_en VARCHAR(100) NOT NULL,
+      name_so VARCHAR(100) NOT NULL,
+      active BOOLEAN NOT NULL DEFAULT TRUE,
+      sort INTEGER NOT NULL DEFAULT 0,
+      created_by INTEGER,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );`);
+  await pool.query(`CREATE UNIQUE INDEX IF NOT EXISTS uq_finance_expense_categories_name ON finance_expense_categories (LOWER(name_en));`);
+  const seed = [['Fuel', 'Shidaal', 10], ['Vehicle maintenance', 'Dayactirka gaadiidka', 20], ['Salaries and advances', 'Mushahar iyo hormaris', 30],
+    ['Office and supplies', 'Xafiis iyo agabka', 40], ['Utilities', 'Adeegyada (korontada, biyaha)', 50], ['Transport and travel', 'Gaadiid iyo safar', 60], ['Other', 'Kuwo kale', 99]];
+  for (const [en, so, sort] of seed) {
+    await pool.query(`INSERT INTO finance_expense_categories (name_en, name_so, sort) SELECT $1::varchar, $2::varchar, $3::int WHERE NOT EXISTS (SELECT 1 FROM finance_expense_categories WHERE LOWER(name_en) = LOWER($1::varchar))`, [en, so, sort]);
+  }
+  await pool.query(`CREATE SEQUENCE IF NOT EXISTS finance_expense_seq;`);
+  await pool.query(`CREATE SEQUENCE IF NOT EXISTS finance_income_seq;`);
+  await pool.query(financeMovementTableSql('finance_expenses', 'payee', 'expense_date', 'category_id INTEGER NOT NULL REFERENCES finance_expense_categories(id) ON DELETE RESTRICT,'));
+  await pool.query(financeMovementTableSql('finance_other_income', 'payer', 'income_date', ''));
+  for (const [t, dateCol] of [['finance_expenses', 'expense_date'], ['finance_other_income', 'income_date']]) {
+    await pool.query(`CREATE INDEX IF NOT EXISTS idx_${t}_date ON ${t}(${dateCol} DESC, id DESC);`);
+    await pool.query(`CREATE INDEX IF NOT EXISTS idx_${t}_zone ON ${t}(zone_id);`);
+    await pool.query(`CREATE INDEX IF NOT EXISTS idx_${t}_pending ON ${t}(created_at) WHERE status = 'pending_second';`);
+  }
+  await pool.query(`CREATE INDEX IF NOT EXISTS idx_finance_expenses_category ON finance_expenses(category_id);`);
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS finance_expense_attachments (
+      id SERIAL PRIMARY KEY,
+      expense_id INTEGER NOT NULL REFERENCES finance_expenses(id) ON DELETE RESTRICT,
+      original_filename VARCHAR(255) NOT NULL,
+      storage_path VARCHAR(500) NOT NULL,
+      mime_type VARCHAR(100),
+      file_size INTEGER,
+      uploaded_by INTEGER NOT NULL,
+      uploaded_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS idx_finance_expense_attachments_expense ON finance_expense_attachments(expense_id);`);
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS finance_adjustments (
+      id SERIAL PRIMARY KEY,
+      entry_date DATE NOT NULL,
+      currency VARCHAR(4) NOT NULL CHECK (currency IN ('USD', 'SLSH')),
+      amount NUMERIC(16,2) NOT NULL CHECK (amount <> 0),
+      reason TEXT NOT NULL,
+      zone_id INTEGER REFERENCES zones(id) ON DELETE RESTRICT,
+      created_by INTEGER NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );`);
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS finance_ledger_entries (
+      id SERIAL PRIMARY KEY,
+      entry_date DATE NOT NULL,
+      kind VARCHAR(20) NOT NULL CHECK (kind IN ('income_cashout', 'income_other', 'expense', 'adjustment')),
+      currency VARCHAR(4) NOT NULL CHECK (currency IN ('USD', 'SLSH')),
+      amount NUMERIC(16,2) NOT NULL CHECK (amount <> 0),
+      source_type VARCHAR(30) NOT NULL CHECK (source_type IN ('cashout', 'expense', 'expense_void', 'other_income', 'other_income_void', 'adjustment')),
+      source_id INTEGER NOT NULL,
+      zone_id INTEGER REFERENCES zones(id) ON DELETE RESTRICT,
+      created_by INTEGER,
+      memo TEXT,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      CONSTRAINT uq_finance_ledger_source UNIQUE (source_type, source_id, currency, kind)
+    );`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS idx_finance_ledger_date ON finance_ledger_entries(entry_date, id);`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS idx_finance_ledger_currency ON finance_ledger_entries(currency, entry_date, id);`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS idx_finance_ledger_zone ON finance_ledger_entries(zone_id);`);
+  // Append-only: a posted entry is never edited or removed; a mistake is
+  // corrected by a compensating entry (or an adjustment), never by rewriting.
+  await pool.query(`
+    CREATE OR REPLACE FUNCTION finance_ledger_append_only() RETURNS trigger AS $$
+    BEGIN
+      RAISE EXCEPTION 'finance_ledger_entries is append-only (use a compensating entry)' USING ERRCODE = '23514';
+    END;
+    $$ LANGUAGE plpgsql;`);
+  await pool.query(`DROP TRIGGER IF EXISTS trg_finance_ledger_append_only ON finance_ledger_entries;`);
+  await pool.query(`CREATE TRIGGER trg_finance_ledger_append_only BEFORE UPDATE OR DELETE ON finance_ledger_entries
+    FOR EACH ROW EXECUTE FUNCTION finance_ledger_append_only();`);
 }
 
 // ============================================================
