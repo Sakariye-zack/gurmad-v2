@@ -1963,7 +1963,9 @@ async function runMigrations() {
     { module: 'inventory_assets', roles: ['admin', 'gudoomiye', 'zone_accountant', 'head_of_cashiers', 'cashier'] },
     { module: 'reports', roles: ['admin', 'gudoomiye', 'zone_accountant', 'head_of_cashiers', 'cashier', 'collector'] },
     { module: 'collection_history', roles: ['admin', 'gudoomiye', 'zone_accountant', 'head_of_cashiers', 'cashier', 'collector'] },
-    { module: 'complaints', roles: ['admin', 'gudoomiye', 'zone_accountant', 'head_of_cashiers'] },
+    // Phase 6: the Cashier / Group leader handles and escalates complaints of
+    // his Sub Zones (server-side scope: lib/complaintsEscalation.js).
+    { module: 'complaints', roles: ['admin', 'gudoomiye', 'zone_accountant', 'head_of_cashiers', 'cashier'] },
     { module: 'documents', roles: ['admin', 'gudoomiye', 'zone_accountant', 'head_of_cashiers', 'cashier'] },
     { module: 'master_data_import', roles: ['admin', 'gudoomiye'] },
     { module: 'master_data_export', roles: ['admin', 'gudoomiye', 'zone_accountant'] },
@@ -2200,6 +2202,7 @@ async function runMigrations() {
   await runCashoutLevel2Migrations();
   await runFinanceLedgerMigrations();
   await runCustomerRegistrationMigrations();
+  await runComplaintsEscalationMigrations();
 }
 
 // ============================================================
@@ -2496,6 +2499,87 @@ async function runCustomerRegistrationMigrations() {
   // The approvers' queue and the collector's own list.
   await pool.query(`CREATE INDEX IF NOT EXISTS idx_customers_pending ON customers(route_id, created_at) WHERE status = 'pending';`);
   await pool.query(`CREATE INDEX IF NOT EXISTS idx_customers_registered_by ON customers(registered_by, created_at DESC) WHERE registered_via = 'collector';`);
+}
+
+// ============================================================
+// Collector money chain, phase 6 — complaints escalation.
+//
+// The Cashier / Group leader handles complaints of customers in his Sub
+// Zones and REPORTS (escalates) one to the district manager (gudoomiye).
+// Fully additive and idempotent:
+//  - complaints.status gains 'escalated' (the inline CHECK is replaced only
+//    when it does not yet allow it; existing rows are untouched);
+//  - escalation / return / resolution columns (all nullable or defaulted);
+//  - complaint_events: an append-only timeline (UPDATE / DELETE blocked by
+//    a trigger);
+//  - complaint_alerts_sent: dedupe for the stale-escalation monitor.
+// ============================================================
+async function runComplaintsEscalationMigrations() {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('SELECT pg_advisory_xact_lock(7406001)');
+    await client.query(`ALTER TABLE complaints ADD COLUMN IF NOT EXISTS escalated_by INTEGER REFERENCES v2_users(id) ON DELETE SET NULL;`);
+    await client.query(`ALTER TABLE complaints ADD COLUMN IF NOT EXISTS escalated_at TIMESTAMP;`);
+    await client.query(`ALTER TABLE complaints ADD COLUMN IF NOT EXISTS escalation_note TEXT;`);
+    await client.query(`ALTER TABLE complaints ADD COLUMN IF NOT EXISTS escalation_count INTEGER NOT NULL DEFAULT 0;`);
+    await client.query(`ALTER TABLE complaints ADD COLUMN IF NOT EXISTS status_before_escalation VARCHAR(20);`);
+    await client.query(`ALTER TABLE complaints ADD COLUMN IF NOT EXISTS returned_by INTEGER REFERENCES v2_users(id) ON DELETE SET NULL;`);
+    await client.query(`ALTER TABLE complaints ADD COLUMN IF NOT EXISTS returned_at TIMESTAMP;`);
+    await client.query(`ALTER TABLE complaints ADD COLUMN IF NOT EXISTS return_note TEXT;`);
+    await client.query(`ALTER TABLE complaints ADD COLUMN IF NOT EXISTS handled_by INTEGER REFERENCES v2_users(id) ON DELETE SET NULL;`);
+    await client.query(`ALTER TABLE complaints ADD COLUMN IF NOT EXISTS resolution_note TEXT;`);
+    const defs = (await client.query(
+      `SELECT conname, pg_get_constraintdef(oid) AS def FROM pg_constraint
+       WHERE conrelid = 'complaints'::regclass AND contype = 'c' AND pg_get_constraintdef(oid) LIKE '%in_progress%'`)).rows;
+    const current = defs.find((d) => /status/.test(d.def));
+    if (!current || !/escalated/.test(current.def)) {
+      if (current) await client.query(`ALTER TABLE complaints DROP CONSTRAINT IF EXISTS "${String(current.conname).replace(/"/g, '""')}"`);
+      await client.query(`ALTER TABLE complaints DROP CONSTRAINT IF EXISTS complaints_status_check`);
+      await client.query(`ALTER TABLE complaints ADD CONSTRAINT complaints_status_check CHECK (status IN ('pending', 'in_progress', 'escalated', 'resolved', 'closed'))`);
+    }
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS complaint_events (
+        id SERIAL PRIMARY KEY,
+        complaint_id INTEGER NOT NULL REFERENCES complaints(id) ON DELETE RESTRICT,
+        event_type VARCHAR(30) NOT NULL CHECK (event_type IN ('created', 'note', 'status_change', 'escalated', 'returned', 'resolved', 'closed')),
+        actor_user_id INTEGER REFERENCES v2_users(id) ON DELETE SET NULL,
+        actor_role VARCHAR(30),
+        from_status VARCHAR(20),
+        to_status VARCHAR(20),
+        note TEXT,
+        created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+      );
+    `);
+    await client.query(`
+      CREATE OR REPLACE FUNCTION complaint_events_append_only() RETURNS trigger AS $fn$
+      BEGIN
+        RAISE EXCEPTION 'complaint_events is append-only';
+      END;
+      $fn$ LANGUAGE plpgsql;
+    `);
+    await client.query(`DROP TRIGGER IF EXISTS trg_complaint_events_append_only ON complaint_events;`);
+    await client.query(`CREATE TRIGGER trg_complaint_events_append_only BEFORE UPDATE OR DELETE ON complaint_events FOR EACH ROW EXECUTE FUNCTION complaint_events_append_only();`);
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS complaint_alerts_sent (
+        id SERIAL PRIMARY KEY,
+        kind VARCHAR(40) NOT NULL,
+        ref_id INTEGER NOT NULL,
+        for_date DATE NOT NULL,
+        sent_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        UNIQUE (kind, ref_id, for_date)
+      );
+    `);
+    await client.query('COMMIT');
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+  await pool.query(`CREATE INDEX IF NOT EXISTS idx_complaint_events_complaint ON complaint_events(complaint_id, id);`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS idx_complaints_escalated ON complaints(escalated_at) WHERE status = 'escalated';`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS idx_customers_route_id ON customers(route_id);`);
 }
 
 // ============================================================

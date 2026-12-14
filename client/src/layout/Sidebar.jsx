@@ -7,6 +7,7 @@ import {
   ListChecks, Gauge, UserPlus, UserCheck, SlidersHorizontal, ArrowLeftRight,
 } from 'lucide-react';
 import PendingCustomersBadge from '../components/PendingCustomersBadge.jsx';
+import ComplaintsBadge from '../components/ComplaintsBadge.jsx';
 import { useAuth } from '../auth/AuthContext.jsx';
 import RoleGate from '../components/RoleGate.jsx';
 import { usePermissions } from '../hooks/usePermissions.js';
@@ -145,7 +146,7 @@ export const NAV = [
   // no direct path from the sidebar. Deep-links straight to that tab via
   // the ?tab= param ReportsPage.jsx now reads.
   { to: '/reports?tab=history', label: 'Collection History', icon: History, permission: 'collection_history.view', group: 'Reports & Complaints' },
-  { to: '/complaints', label: 'Complaints', icon: MessageSquareWarning, permission: 'complaints.view', group: 'Reports & Complaints' },
+  { to: '/complaints', label: 'Complaints', icon: MessageSquareWarning, permission: 'complaints.view', group: 'Reports & Complaints', badge: 'complaints' },
 
   // ---- Documents & Data ----
   { to: '/documents', label: 'Documents', icon: ClipboardList, permission: 'documents.view', group: 'Documents & Data' },
@@ -229,6 +230,7 @@ function NavItemLink({ item, onClick }) {
       <item.icon size={16} />
       {NAV_LABEL_KEYS[item.label] ? t(NAV_LABEL_KEYS[item.label], item.label) : item.label}
       {item.badge === 'pendingCustomers' && <PendingCustomersBadge />}
+      {item.badge === 'complaints' && <ComplaintsBadge />}
     </NavLink>
   );
   if (item.roles || item.permission) {

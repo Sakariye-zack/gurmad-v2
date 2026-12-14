@@ -1,6 +1,7 @@
 import React from 'react';
 import { NavLink } from 'react-router-dom';
-import { LayoutDashboard, ClipboardList, Wallet, UserCircle2, Wallet2 } from 'lucide-react';
+import { LayoutDashboard, ClipboardList, Wallet, UserCircle2, Wallet2, MessageSquareWarning } from 'lucide-react';
+import ComplaintsBadge from '../components/ComplaintsBadge.jsx';
 import { useAuth } from '../auth/AuthContext.jsx';
 import { useI18n } from '../i18n/I18nContext.jsx';
 
@@ -23,6 +24,8 @@ const CASHIER_TABS = [
   { to: '/financial/cashouts', labelKey: 'nav.cashout', icon: Wallet2 },
   { to: '/collection-cycles', label: 'My Batch', icon: ClipboardList },
   { to: '/billing', label: 'Collect', icon: Wallet },
+  // Phase 6: the leader handles / escalates the complaints of his Sub Zones.
+  { to: '/complaints', labelKey: 'nav.complaints', icon: MessageSquareWarning, badge: 'complaints' },
 ];
 
 export default function MobileTabBar() {
@@ -41,10 +44,11 @@ export default function MobileTabBar() {
           to={tab.to}
           style={({ isActive }) => ({
             flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '4px',
-            textDecoration: 'none', padding: '6px', color: isActive ? 'var(--brand-ink)' : 'var(--text-muted)',
+            position: 'relative', textDecoration: 'none', padding: '6px', color: isActive ? 'var(--brand-ink)' : 'var(--text-muted)',
           })}
         >
           <tab.icon size={20} />
+          {tab.badge === 'complaints' && <span style={{ position: 'absolute', top: 0, left: '50%', marginLeft: '6px', display: 'flex' }}><ComplaintsBadge /></span>}
           <span style={{ fontSize: '11px', fontWeight: 700, textAlign: 'center' }}>{tab.labelKey ? t(tab.labelKey) : tab.label}</span>
         </NavLink>
       ))}

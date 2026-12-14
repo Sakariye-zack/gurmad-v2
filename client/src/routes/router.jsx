@@ -83,6 +83,7 @@ const CashoutsListPage = lazy(() => import('../pages/financial/CashoutsListPage.
 const ReportsPage = lazy(() => import('../pages/reports/ReportsPage.jsx'));
 const CashoutDetailPage = lazy(() => import('../pages/financial/CashoutDetailPage.jsx'));
 const MyCollectorsPage = lazy(() => import('../pages/financial/MyCollectorsPage.jsx'));
+const CollectorAuditPage = lazy(() => import('../pages/financial/CollectorAuditPage.jsx'));
 const ExchangeRatesPage = lazy(() => import('../pages/financial/ExchangeRatesPage.jsx'));
 const ComplaintsListPage = lazy(() => import('../pages/complaints/ComplaintsListPage.jsx'));
 const ComplaintDetailPage = lazy(() => import('../pages/complaints/ComplaintDetailPage.jsx'));
@@ -178,6 +179,7 @@ export const router = createBrowserRouter([
       { path: 'financial/cashouts', element: <CashoutsListPage /> },
       { path: 'financial/cashouts/:id', element: <CashoutDetailPage /> },
       { path: 'financial/my-collectors', element: <RequireRole roles={['cashier']} to="/financial/cashouts"><MyCollectorsPage /></RequireRole> },
+      { path: 'financial/my-collectors/:collectorId/audit', element: <RequireRole roles={['cashier']} to="/financial/cashouts"><CollectorAuditPage /></RequireRole> },
       // Finance (phase 4): the Head of Finance team + owner; the district manager reads his own district only (server-scoped).
       { path: 'finance', element: <RequireRole roles={FINANCE_ROLES}><FinanceOverviewPage /></RequireRole> },
       { path: 'finance/expenses', element: <RequireRole roles={FINANCE_ROLES}><ExpensesPage /></RequireRole> },

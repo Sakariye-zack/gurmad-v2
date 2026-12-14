@@ -1,26 +1,41 @@
 import React, { useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import { ArrowLeft, MessageSquareWarning } from 'lucide-react';
+import { ArrowLeft, MessageSquareWarning, Flag, Undo2, CheckCircle2, PlayCircle, MessageSquarePlus } from 'lucide-react';
 import { PageHeader, Button, Card, DetailGrid, StatusBadge, LoadingState, ErrorState, useToast } from '../../components/ui/index.js';
 import RoleGate from '../../components/RoleGate.jsx';
 import { apiClient } from '../../lib/apiClient.js';
 import {
   useComplaint, useUpdateComplaintStatus, useAssignComplaint, useSetComplaintPriority, useReplyToComplaint,
+  useEscalateComplaint, useReturnComplaint, useComplaintNote, useComplaintProgress,
 } from '../../hooks/useComplaints.js';
+import { useAuth } from '../../auth/AuthContext.jsx';
+import { useI18n } from '../../i18n/I18nContext.jsx';
+import ComplaintNoteDialog from './ComplaintNoteDialog.jsx';
+import ComplaintTimeline from './ComplaintTimeline.jsx';
+import './complaints.css';
 
-const STATUS_MAP = { pending: 'warning', in_progress: 'info', resolved: 'success', closed: 'info' };
+const STATUS_MAP = { pending: 'warning', in_progress: 'info', escalated: 'danger', resolved: 'success', closed: 'info' };
 const PRIORITY_MAP = { low: 'info', medium: 'warning', high: 'danger' };
 
 // Approved linear lifecycle (Implementation Spec §7) — mirrored here ONLY
 // for the "what's the next legal transition" UI affordance; the actual
 // enforcement is server-side (updateComplaintStatus()), this is not a
 // second source of truth, just knowing which single button to show next.
-const NEXT_STATUS = { pending: 'in_progress', in_progress: 'resolved', resolved: 'closed', closed: null };
-const NEXT_LABEL = { in_progress: 'Start Progress', resolved: 'Mark Resolved', closed: 'Close Complaint' };
+// An escalated complaint has no "next" button: the manager resolves it (note
+// required) or returns it to the leader, both via a dialog.
+const NEXT_STATUS = { pending: 'in_progress', in_progress: 'resolved', escalated: null, resolved: 'closed', closed: null };
+const NEXT_LABEL_KEY = { in_progress: 'ca.act.startProgress', resolved: 'ca.act.markResolved', closed: 'ca.act.close' };
 
 export default function ComplaintDetailPage() {
   const { id } = useParams();
   const navigate = useNavigate();
+  const { t } = useI18n();
+  const { user } = useAuth();
+  const role = String(user?.role || '').toLowerCase();
+  const isManager = role === 'admin' || role === 'gudoomiye';
+  const isLeader = role === 'cashier';
+  const [dialog, setDialog] = useState(null); // 'escalate' | 'return' | 'resolve' | 'leaderResolve' | 'note'
+  const [dialogError, setDialogError] = useState('');
   const { data, isLoading, error, refetch } = useComplaint(id);
   const [employeeId, setEmployeeId] = useState('');
   const [replyText, setReplyText] = useState('');
@@ -28,19 +43,53 @@ export default function ComplaintDetailPage() {
   const assignMut = useAssignComplaint(id);
   const priorityMut = useSetComplaintPriority(id);
   const replyMut = useReplyToComplaint(id);
+  const escalateMut = useEscalateComplaint(id);
+  const returnMut = useReturnComplaint(id);
+  const noteMut = useComplaintNote(id);
+  const progressMut = useComplaintProgress(id);
   const toast = useToast();
   const complaint = data?.data;
 
-  if (isLoading) return <LoadingState label="Loading complaint…" />;
+  if (isLoading) return <LoadingState label={t('common.loading')} />;
   if (error) return <ErrorState message={error.message} onRetry={refetch} />;
   if (!complaint) return null;
 
   const nextStatus = NEXT_STATUS[complaint.status];
+  const status = complaint.status;
+  const isOpenForLeader = status === 'pending' || status === 'in_progress';
+  const canNote = (isLeader || isManager) && status !== 'resolved' && status !== 'closed';
+  const closeDialog = () => { setDialog(null); setDialogError(''); };
+  const pendingAny = escalateMut.isPending || returnMut.isPending || statusMut.isPending || progressMut.isPending || noteMut.isPending;
+
+  // One handler per dialog; the server decides everything (scope, state, note rules).
+  async function confirmDialog(note) {
+    setDialogError('');
+    try {
+      if (dialog === 'escalate') { await escalateMut.mutateAsync(note); toast.success(t('ca.toast.escalated')); }
+      else if (dialog === 'return') { await returnMut.mutateAsync(note); toast.success(t('ca.toast.returned')); }
+      else if (dialog === 'resolve') { await statusMut.mutateAsync({ status: 'resolved', note }); toast.success(t('ca.toast.resolved')); }
+      else if (dialog === 'leaderResolve') { await progressMut.mutateAsync({ status: 'resolved', note }); toast.success(t('ca.toast.resolved')); }
+      else if (dialog === 'note') { await noteMut.mutateAsync(note); toast.success(t('ca.toast.noted')); }
+      closeDialog();
+    } catch (err) {
+      setDialogError(err.message || t('ca.toast.failed'));
+    }
+  }
+  async function handleStart() {
+    try { await progressMut.mutateAsync({ status: 'in_progress' }); toast.success(t('ca.toast.started')); } catch (err) { toast.error(err.message || t('ca.toast.failed')); }
+  }
+  const dialogCfg = {
+    escalate: { title: t('ca.dlg.escalate.title'), intro: t('ca.dlg.escalate.intro'), label: t('ca.dlg.escalate.label'), confirm: t('ca.act.escalate') },
+    return: { title: t('ca.dlg.return.title'), intro: t('ca.dlg.return.intro'), label: t('ca.dlg.return.label'), confirm: t('ca.act.return') },
+    resolve: { title: t('ca.dlg.resolve.title'), intro: t('ca.dlg.resolve.intro'), label: t('ca.dlg.resolve.label'), confirm: t('ca.act.resolve') },
+    leaderResolve: { title: t('ca.dlg.resolve.title'), intro: t('ca.dlg.resolve.introLeader'), label: t('ca.dlg.resolve.label'), confirm: t('ca.act.resolve') },
+    note: { title: t('ca.dlg.note.title'), intro: t('ca.dlg.note.intro'), label: t('ca.dlg.note.label'), confirm: t('ca.act.addNote') },
+  }[dialog] || {};
 
   async function handleAdvance() {
     try {
       await statusMut.mutateAsync(nextStatus);
-      toast.success(`Complaint moved to ${nextStatus.replace('_', ' ')}.`);
+      toast.success(t('ca.toast.moved', undefined, { status: t(`status.${nextStatus}`, nextStatus) }));
     } catch (err) {
       toast.error(err.message || 'Something went wrong.');
     }
@@ -80,32 +129,63 @@ export default function ComplaintDetailPage() {
   return (
     <div>
       <button onClick={() => navigate('/complaints')} style={backLinkStyle}>
-        <ArrowLeft size={14} /> Back to Complaints
+        <ArrowLeft size={14} /> {t('ca.back')}
       </button>
       <PageHeader
         icon={MessageSquareWarning}
         title={complaint.title}
         subtitle={`${complaint.customer_name} (${complaint.customer_number}) · ${new Date(complaint.created_at).toLocaleString()}`}
         actions={
-          <RoleGate roles={['admin', 'gudoomiye']}>
-            {nextStatus && (
-              <Button onClick={handleAdvance} disabled={statusMut.isPending}>{NEXT_LABEL[nextStatus]}</Button>
+          <div className="cx-actions">
+            {isManager && nextStatus && (
+              <Button onClick={handleAdvance} disabled={statusMut.isPending}>{t(NEXT_LABEL_KEY[nextStatus])}</Button>
             )}
-          </RoleGate>
+            {isManager && status === 'escalated' && (
+              <>
+                <Button icon={CheckCircle2} onClick={() => setDialog('resolve')}>{t('ca.act.resolve')}</Button>
+                <Button icon={Undo2} variant="secondary" onClick={() => setDialog('return')}>{t('ca.act.return')}</Button>
+              </>
+            )}
+            {isLeader && status === 'pending' && <Button icon={PlayCircle} variant="secondary" onClick={handleStart} disabled={pendingAny}>{t('ca.act.startProgress')}</Button>}
+            {isLeader && status === 'in_progress' && <Button icon={CheckCircle2} onClick={() => setDialog('leaderResolve')} disabled={pendingAny}>{t('ca.act.resolve')}</Button>}
+            {isLeader && isOpenForLeader && <Button icon={Flag} variant="danger" onClick={() => setDialog('escalate')} disabled={pendingAny}>{t('ca.act.escalate')}</Button>}
+            {canNote && <Button icon={MessageSquarePlus} variant="secondary" onClick={() => setDialog('note')} disabled={pendingAny}>{t('ca.act.addNote')}</Button>}
+          </div>
         }
       />
 
+      {status === 'escalated' && (
+        <div className="cx-banner danger" role="status">
+          <Flag size={18} aria-hidden="true" style={{ flexShrink: 0, marginTop: 2 }} />
+          <div>
+            <b>{isLeader ? t('ca.banner.escalatedLeader') : t('ca.banner.escalatedManager', undefined, { name: complaint.escalated_by_name || '—' })}</b>
+            {complaint.escalated_at && <span>{new Date(complaint.escalated_at).toLocaleString()}</span>}
+            {complaint.escalation_note && <p className="cx-quote">{complaint.escalation_note}</p>}
+          </div>
+        </div>
+      )}
+      {status !== 'escalated' && complaint.return_note && isOpenForLeader && (
+        <div className="cx-banner warn" role="status">
+          <Undo2 size={18} aria-hidden="true" style={{ flexShrink: 0, marginTop: 2 }} />
+          <div>
+            <b>{t('ca.banner.returned', undefined, { name: complaint.returned_by_name || '—' })}</b>
+            <p className="cx-quote">{complaint.return_note}</p>
+          </div>
+        </div>
+      )}
+
       <DetailGrid items={[
-        { label: 'Status', value: <StatusBadge status={complaint.status} map={STATUS_MAP} /> },
-        { label: 'Priority', value: <StatusBadge status={complaint.priority} map={PRIORITY_MAP} /> },
-        { label: 'Source', value: <span style={{ textTransform: 'capitalize' }}>{complaint.source}</span> },
-        { label: 'Assigned To', value: complaint.assigned_to_name || '—' },
-        { label: 'Resolved At', value: complaint.resolved_at ? new Date(complaint.resolved_at).toLocaleString() : '—' },
-        { label: 'Closed At', value: complaint.closed_at ? new Date(complaint.closed_at).toLocaleString() : '—' },
+        { label: t('common.status'), value: <StatusBadge status={complaint.status} map={STATUS_MAP} /> },
+        { label: t('common.priority'), value: <StatusBadge status={complaint.priority} map={PRIORITY_MAP} /> },
+        { label: t('ca.col.source'), value: <span style={{ textTransform: 'capitalize' }}>{complaint.source}</span> },
+        { label: t('ca.col.assigned'), value: complaint.assigned_to_name || '—' },
+        ...(complaint.customer_status && complaint.customer_status !== 'active' ? [{ label: t('ca.customerStatus'), value: <StatusBadge status={complaint.customer_status} /> }] : []),
+        { label: t('ca.resolvedAt'), value: complaint.resolved_at ? new Date(complaint.resolved_at).toLocaleString() : '—' },
+        { label: t('ca.closedAt'), value: complaint.closed_at ? new Date(complaint.closed_at).toLocaleString() : '—' },
       ]} />
 
       <Card style={{ padding: '16px', marginTop: '16px' }}>
-        <h3 style={{ margin: '0 0 8px', fontSize: '14px' }}>Description</h3>
+        <h3 style={{ margin: '0 0 8px', fontSize: '14px' }}>{t('ca.description')}</h3>
         <p style={{ margin: 0, fontSize: '13px', whiteSpace: 'pre-wrap' }}>{complaint.description}</p>
       </Card>
 
@@ -164,6 +244,13 @@ export default function ComplaintDetailPage() {
         </Card>
       </RoleGate>
 
+      {complaint.events && (isLeader || isManager || role === 'zone_accountant' || role === 'head_of_cashiers') && (
+        <Card style={{ padding: '16px', marginTop: '16px' }}>
+          <h3 style={{ margin: '0 0 12px', fontSize: '14px' }}>{t('ca.timeline.title')}</h3>
+          <ComplaintTimeline events={complaint.events} />
+        </Card>
+      )}
+
       {complaint.admin_reply && (
         <Card style={{ padding: '16px', marginTop: '16px' }}>
           <h3 style={{ margin: '0 0 8px', fontSize: '14px' }}>Staff Reply</h3>
@@ -171,6 +258,12 @@ export default function ComplaintDetailPage() {
           <p style={{ margin: '8px 0 0', fontSize: '11px', color: 'var(--text-muted)' }}>{new Date(complaint.replied_at).toLocaleString()}</p>
         </Card>
       )}
+      <ComplaintNoteDialog
+        key={dialog || 'closed'} open={!!dialog} title={dialogCfg.title} intro={dialogCfg.intro} label={dialogCfg.label} confirmLabel={dialogCfg.confirm}
+        tone={dialog === 'escalate' ? 'danger' : 'primary'} pending={pendingAny} error={dialogError}
+        min={dialog === 'note' ? 3 : undefined} max={dialog === 'note' ? 1000 : undefined}
+        onConfirm={confirmDialog} onClose={closeDialog}
+      />
     </div>
   );
 }
