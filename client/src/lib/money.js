@@ -1,7 +1,10 @@
 // Currency-aware money formatting. SLSH: no decimals ("30,000 SLSH"); USD: "$12.00".
 export function fmtMoney(n, cur) {
   const v = Number(n || 0);
-  return cur === 'SLSH' ? `${Math.round(v).toLocaleString('en-US')} SLSH` : `$${v.toFixed(2)}`;
+  if (cur === 'SLSH') return `${Math.round(v).toLocaleString('en-US')} SLSH`;
+  const abs = Math.abs(v).toFixed(2);
+  // Sign before the symbol ("-$30.00"), never "$-30.00"; no sign on a value that rounds to zero.
+  return v < 0 && Number(abs) !== 0 ? `-$${abs}` : `$${abs}`;
 }
 
 // Short form for chart axes and bar-end labels: "$1.2K", "$950", "30K SLSH".

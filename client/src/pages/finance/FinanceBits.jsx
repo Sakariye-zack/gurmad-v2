@@ -43,7 +43,10 @@ export function fmtDay(iso) {
 export function fmtStamp(v) {
   if (!v) return '—';
   const d = new Date(v);
-  return Number.isNaN(d.getTime()) ? '—' : d.toLocaleString();
+  if (Number.isNaN(d.getTime())) return '—';
+  // dd/mm/yyyy hh:mm, the same day order as fmtDay (toLocaleString followed the browser locale: 12/14/2026 next to 14/12/2026).
+  const p = (n) => String(n).padStart(2, '0');
+  return `${p(d.getDate())}/${p(d.getMonth() + 1)}/${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
 export function Skeleton({ h = 16, w = '100%', style }) {
