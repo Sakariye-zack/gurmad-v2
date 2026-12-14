@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { UserCircle2, HandCoins, AlertTriangle, CalendarDays } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import { UserCircle2, HandCoins, AlertTriangle, CalendarDays, ShieldCheck } from 'lucide-react';
 import { PageHeader, Button, LoadingState, ErrorState } from '../../components/ui/index.js';
 import { useMyCollectors } from '../../hooks/useCashouts.js';
 import { useI18n } from '../../i18n/I18nContext.jsx';
@@ -20,6 +21,7 @@ const localToday = () => { const d = new Date(); d.setHours(0, 0, 0, 0); return 
 
 export default function MyCollectorsPage() {
   const { t } = useI18n();
+  const navigate = useNavigate();
   const [range, setRange] = useState({ from: '', to: '' });
   const { data, isLoading, error, refetch } = useMyCollectors({ dateFrom: range.from || undefined, dateTo: range.to || undefined });
   const [form, setForm] = useState(null);
@@ -135,6 +137,7 @@ export default function MyCollectorsPage() {
               </div>
 
               <div className="mc-foot">
+                <Button icon={ShieldCheck} variant="secondary" onClick={() => navigate(`/financial/my-collectors/${c.collector_id}/audit`)}>{t('ca.audit.open')}</Button>
                 <Button icon={HandCoins} onClick={() => startHandover(c)} disabled={!c.is_active}>{t('ho.mc.handOver')}</Button>
               </div>
             </div>
