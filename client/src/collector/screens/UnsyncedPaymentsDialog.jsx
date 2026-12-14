@@ -16,7 +16,7 @@ export function useLogoutGuard() {
   // Resolves true when logout may proceed.
   const check = async () => {
     const r = await unsyncedPaymentsForLogout();
-    if (r.entries.length > 0 || r.unreadable > 0) { setBlocked(r); return false; }
+    if (r.entries.length > 0 || r.unreadable > 0 || r.customers > 0) { setBlocked(r); return false; }
     return true;
   };
   return { blocked, setBlocked, check };
@@ -29,6 +29,7 @@ export default function UnsyncedPaymentsDialog({ blocked, onClose, onRecheck }) 
   const totals = { USD: 0, SLSH: 0 };
   for (const e of blocked.entries) totals[e.currency === 'SLSH' ? 'SLSH' : 'USD'] += Number(e.amount) || 0;
   const count = blocked.entries.length + blocked.unreadable;
+  const customers = blocked.customers || 0;
   const syncNow = async () => {
     setBusy(true);
     try { await onRecheck(); } finally { setBusy(false); }
@@ -47,8 +48,9 @@ export default function UnsyncedPaymentsDialog({ blocked, onClose, onRecheck }) 
     >
       <div className="cm-banner cm-banner--danger" role="alert">
         <AlertTriangle size={16} aria-hidden="true" />
-        <span>{t('cm.logout.blockedBody', undefined, { n: count })}</span>
+        <span>{count > 0 ? t('cm.logout.blockedBody', undefined, { n: count }) : t('cr.logout.blocked', undefined, { n: customers })}</span>
       </div>
+      {count > 0 && customers > 0 && <p className="cm-muted">{t('cr.logout.blocked', undefined, { n: customers })}</p>}
       {blocked.entries.length > 0 && <div className="cm-total" style={{ fontSize: 22 }}>{fmtPair(totals, '')}</div>}
       {blocked.unreadable > 0 && <p className="cm-muted">{t('cm.logout.unreadable', undefined, { n: blocked.unreadable })}</p>}
       <p className="cm-muted" style={{ marginTop: 8 }}>{navigator.onLine ? t('cm.logout.howTo') : t('cm.logout.offline')}</p>

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ClipboardList, RefreshCw, TrendingUp, CheckCircle2, XCircle, SkipForward, Clock } from 'lucide-react';
+import { ClipboardList, RefreshCw, TrendingUp, CheckCircle2, XCircle, SkipForward, Clock, UserPlus } from 'lucide-react';
 import { Button, LoadingState } from '../../components/ui/index.js';
 import { useAuth } from '../../auth/AuthContext.jsx';
 import { useAssignments } from '../hooks/useAssignments.js';
@@ -111,6 +111,14 @@ export default function HomeScreen() {
           style={{ width: '100%', minHeight: '52px', fontSize: '15px', justifyContent: 'center' }}
         >
           {pending > 0 ? t('collector.viewAssignmentsPending', undefined, { n: pending }) : t('collector.viewAssignments')}
+        </Button>
+        <Button
+          variant="secondary"
+          icon={UserPlus}
+          onClick={() => navigate('/collector/customers/new')}
+          style={{ width: '100%', minHeight: '48px', justifyContent: 'center' }}
+        >
+          {t('cr.my.addShort')}
         </Button>
         <Button
           variant="secondary"

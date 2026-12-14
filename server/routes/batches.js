@@ -244,6 +244,11 @@ router.post('/', authenticateToken, requireRole(...WRITE_ROLES), async (req, res
       // DR-7: every customer in a Commercial/Residential batch must match
       // the batch's own classification — a batch is either all-Residential
       // or all-Commercial (DR-7's own approved design).
+      // A collector registration that is not approved yet is never put on a list.
+      const notApproved = await pool.query(`SELECT id FROM customers WHERE id = ANY($1::int[]) AND status IN ('pending', 'rejected')`, [ids]);
+      if (notApproved.rows.length > 0) {
+        return res.status(400).json({ error: { message: `${notApproved.rows.length} customer(s) are not approved yet.`, code: 'CUSTOMER_NOT_APPROVED' }, not_approved_customer_ids: notApproved.rows.map((r) => r.id) });
+      }
       const mismatched = await pool.query(`SELECT id FROM customers WHERE id = ANY($1::int[]) AND customer_type != $2`, [ids, cType]);
       if (mismatched.rows.length > 0) {
         return res.status(400).json({ error: { message: `${mismatched.rows.length} customer(s) do not match this batch's customer_type (${cType}).`, code: 'DR7_BLOCK' }, mismatched_customer_ids: mismatched.rows.map((r) => r.id) });

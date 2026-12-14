@@ -227,8 +227,10 @@ router.get('/:id/customers', authenticateToken, requireRole(...VIEW_ROLES), asyn
     }
     const where = ['c.group_id = $1'];
     const params = [id];
+    // Collector registrations awaiting approval never appear in a Group's customer list.
+    where.push(`c.status NOT IN ('pending', 'rejected')`);
     if (req.query.status) { params.push(req.query.status); where.push(`c.status = $${params.length}`); }
-    else { where.push(`c.status != 'archived'`); }
+    else { where.push(`c.status NOT IN ('archived', 'pending', 'rejected')`); }
     if (req.query.customer_type) { params.push(req.query.customer_type); where.push(`c.customer_type = $${params.length}`); }
     if (req.query.route_id) {
       const rid = parseStrictId(req.query.route_id);

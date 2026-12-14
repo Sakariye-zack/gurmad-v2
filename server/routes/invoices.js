@@ -315,10 +315,14 @@ router.post('/', authenticateToken, requireRole(...CREATE_ROLES), async (req, re
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    const custRes = await client.query('SELECT id, zone_id FROM customers WHERE id = $1', [custId]);
+    const custRes = await client.query('SELECT id, zone_id, status FROM customers WHERE id = $1', [custId]);
     if (custRes.rows.length === 0) {
       await client.query('ROLLBACK');
       return res.status(404).json({ error: { message: 'Customer not found.', code: 'NOT_FOUND' } });
+    }
+    if (['pending', 'rejected'].includes(custRes.rows[0].status)) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({ error: { message: 'This customer is not approved yet; no invoice can be created for them.', code: 'CUSTOMER_NOT_APPROVED' } });
     }
     const myZoneId = await resolveUserZoneId(req.user);
     if (myZoneId !== null && custRes.rows[0].zone_id !== myZoneId) {

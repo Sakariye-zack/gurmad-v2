@@ -4,6 +4,7 @@ import { PageHeader, Button, DataTable, StatusBadge, FilterBar, StatCard, Pagina
 import { useAuditLog, exportAuditLogUrl } from '../../hooks/useAudit.js';
 import { apiClient } from '../../lib/apiClient.js';
 import AuditDetailModal from './AuditDetailModal.jsx';
+import { useI18n } from '../../i18n/I18nContext.jsx';
 
 const SEVERITY_MAP = { info: 'info', warning: 'warning', critical: 'danger' };
 const CATEGORIES = [
@@ -16,6 +17,7 @@ const PAGE_SIZE = 50;
 // Sidebar/router already gate this page to admin; the backend independently
 // re-enforces it — frontend gating is never authoritative on its own).
 export default function AuditCenterListPage() {
+  const { t } = useI18n();
   const [search, setSearch] = useState('');
   const [severity, setSeverity] = useState('');
   const [category, setCategory] = useState('');
@@ -106,7 +108,7 @@ export default function AuditCenterListPage() {
           <tr key={r.id} onClick={() => setDetailId(r.id)} style={{ borderBottom: '1px solid var(--border)', cursor: 'pointer' }}>
             <td style={cellStyle} className="tabular-nums">{new Date(r.created_at).toLocaleString()}</td>
             <td style={cellStyle}>{r.actor_username || '—'}</td>
-            <td style={cellStyle}><code style={{ fontSize: '12px' }}>{r.action}</code></td>
+            <td style={cellStyle} title={r.action}>{t('crg.audit.' + r.action, '') ? t('crg.audit.' + r.action) : <code style={{ fontSize: '12px' }}>{r.action}</code>}</td>
             <td style={cellStyle}>{r.category}</td>
             <td style={cellStyle}>{r.entity_type ? `${r.entity_type}${r.entity_id != null ? ` #${r.entity_id}` : ''}` : '—'}</td>
             <td style={cellStyle}><StatusBadge status={r.severity?.toLowerCase()} map={SEVERITY_MAP} /></td>

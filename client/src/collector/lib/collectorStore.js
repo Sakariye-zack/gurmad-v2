@@ -23,16 +23,30 @@ export function isSettledPayment(e) {
   if (e.last_outcome === 'accepted' || e.last_outcome === 'already_applied') return true;
   return !!e.unapplied;
 }
+// A customer registration (phase 5) is data the collector typed in the field:
+// like a payment it is never deleted before the server answered for it
+// (accepted, or refused with a terminal outcome he has been shown).
+const CUSTOMER_TERMINAL = new Set(['accepted', 'already_applied', 'rejected_invalid_state']);
+export function isSettledCustomer(e) {
+  if (!e || e.action_type !== 'customer.register') return true;
+  return e.sync_state === 'synced_terminal' && CUSTOMER_TERMINAL.has(e.last_outcome);
+}
+const KEPT_KINDS = ['payment', 'customer'];
 function metaFor(plain) {
   const payment = plain.action_type === 'payment.record';
-  return { kind: payment ? 'payment' : 'visit', owner: plain.owner_id ?? null, settled: payment ? isSettledPayment(plain) : true };
+  const customer = plain.action_type === 'customer.register';
+  return {
+    kind: payment ? 'payment' : customer ? 'customer' : 'visit',
+    owner: plain.owner_id ?? null,
+    settled: payment ? isSettledPayment(plain) : customer ? isSettledCustomer(plain) : true,
+  };
 }
-const keepsRow = (row) => row.meta && row.meta.kind === 'payment' && !row.meta.settled;
+const keepsRow = (row) => row.meta && KEPT_KINDS.includes(row.meta.kind) && !row.meta.settled;
 
 async function rowFor(plain, previous) {
   const meta = metaFor(plain);
   let recovery = previous ? previous.recovery || null : null;
-  if (meta.kind === 'payment' && hasRecoveryKey()) recovery = await encryptRecovery(plain);
+  if (KEPT_KINDS.includes(meta.kind) && hasRecoveryKey()) recovery = await encryptRecovery(plain);
   return { action_uuid: plain.action_uuid, encrypted: await encryptValue(plain), meta, recovery };
 }
 async function readRow(action_uuid) {
@@ -147,7 +161,7 @@ export async function getAllQueueEntries() {
       // A SETTLED payment row (the server already holds it and its receipt) is
       // only local history: not being able to read it is not a lost visit, so
       // it must not raise the "visit could not be recovered" notice.
-      const settledPayment = row.meta && row.meta.kind === 'payment' && row.meta.settled;
+      const settledPayment = row.meta && KEPT_KINDS.includes(row.meta.kind) && row.meta.settled;
       if (!settledPayment) orphanedCount += 1;
       if (keepsRow(row)) orphanedPayments.push({ owner: row.meta.owner });
     }
@@ -178,7 +192,7 @@ export async function recoverPaymentRows(ownerId) {
   const rows = await readAllRows();
   let recovered = 0;
   for (const row of rows) {
-    if (!row.meta || row.meta.kind !== 'payment') continue;
+    if (!row.meta || !KEPT_KINDS.includes(row.meta.kind)) continue;
     const plain = await decryptValue(row.encrypted);
     if (plain) {
       if (!row.recovery) await putRow(await rowFor(plain, row));

@@ -97,7 +97,7 @@ async function buildMyCollectors(scope, { dateFrom = null, dateTo = null, receiv
   // once — the collector app's own money-block rule).
   const owing = (await client.query(
     `SELECT c.id, r.collector_user_id FROM customers c JOIN routes r ON r.id = c.route_id
-     WHERE r.id = ANY($1::int[]) AND r.collector_user_id = ANY($2::int[]) AND c.status <> 'archived'
+     WHERE r.id = ANY($1::int[]) AND r.collector_user_id = ANY($2::int[]) AND c.status NOT IN ('archived', 'pending', 'rejected')
        AND (EXISTS (SELECT 1 FROM invoices i WHERE i.customer_id = c.id AND i.status IN ('unpaid', 'partial'))
             OR EXISTS (SELECT 1 FROM debts d WHERE d.customer_id = c.id AND d.status = 'unpaid' AND (d.invoice_id IS NULL OR d.source = 'auto_invoice')))`,
     [routeIds, ids])).rows;

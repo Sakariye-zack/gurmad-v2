@@ -2,6 +2,7 @@ import React, { useEffect, useRef } from 'react';
 import { NavLink } from 'react-router-dom';
 import { X } from 'lucide-react';
 import { NAV, NAV_LABEL_KEYS } from './Sidebar.jsx';
+import PendingCustomersBadge from '../components/PendingCustomersBadge.jsx';
 import RoleGate from '../components/RoleGate.jsx';
 import BrandMark from '../components/BrandMark.jsx';
 import { useI18n } from '../i18n/I18nContext.jsx';
@@ -130,6 +131,7 @@ export default function MobileNavDrawer({ open, onClose, triggerRef }) {
               >
                 <item.icon size={17} />
                 {NAV_LABEL_KEYS[item.label] ? t(NAV_LABEL_KEYS[item.label], item.label) : item.label}
+                {item.badge === 'pendingCustomers' && <PendingCustomersBadge />}
               </NavLink>
             );
             if (item.roles || item.permission) {
