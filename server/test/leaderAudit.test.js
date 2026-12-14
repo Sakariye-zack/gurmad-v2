@@ -405,6 +405,7 @@ test('CSV export: scoped, formula-injection safe, audited, every dataset', async
   const { w, cash1, cash2 } = await fixtures();
   const sz = await mkSubZone(w, { cashier: cash1, customers: 4 });
   const nasty = ['=HYPERLINK("http://evil","x")', '+1+1', '-2+3', '@SUM(A1)'];
+  assert.equal(require('../lib/csvImportExport').toCsv([{ v: '\n=1+1' }, { v: '\t=1' }, { v: '\r=1' }], [{ key: 'v', label: 'V' }]).includes('"\n=1+1"'), false, 'leading LF neutralised');
   for (let i = 0; i < 4; i++) await db.query('UPDATE customers SET name = $2, business_name = NULL WHERE id = $1', [sz.custs[i].id, nasty[i]]);
   for (let i = 0; i < 4; i++) await collect(w, sz, 3 + i, { cust: sz.custs[i] });
   const get = (s, ds, qs = '', token = cash1.token) => fetch(`${BASE}/api/v2/cashouts/my-collectors/${s.col.uid}/audit/export?dataset=${ds}${qs}`, { headers: { Authorization: 'Bearer ' + token } });
@@ -414,6 +415,10 @@ test('CSV export: scoped, formula-injection safe, audited, every dataset', async
   assert.match(res.headers.get('content-type'), /text\/csv/);
   assert.match(res.headers.get('content-disposition'), /attachment; filename="collector-\d+-payments-/);
   assert.equal(res.headers.get('cache-control'), 'no-store');
+  const jsonRes = await fetch(`${BASE}/api/v2/cashouts/my-collectors/${sz.col.uid}/audit`, { headers: { Authorization: 'Bearer ' + cash1.token } });
+  assert.equal(jsonRes.status, 200);
+  assert.equal(jsonRes.headers.get('cache-control'), 'no-store', 'audit JSON is never cached');
+  assert.equal((await fetch(`${BASE}/api/v2/cashouts/my-collectors/${sz.col.uid}/audit`)).headers.get('cache-control'), 'no-store');
   const text = await res.text();
   const lines = text.split('\r\n');
   assert.equal(lines.length, 5, 'header + 4 payments');

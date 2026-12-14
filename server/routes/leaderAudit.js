@@ -19,6 +19,8 @@ const router = express.Router({ mergeParams: true });
 const notFound = (res) => res.status(404).json({ error: { message: 'Collector not found.', code: 'NOT_FOUND' } });
 const bad = (res, message) => res.status(400).json({ error: { message, code: 'VALIDATION' } });
 
+// Money and customer data of one collector: never cached by a browser or proxy.
+router.use((req, res, next) => { res.setHeader('Cache-Control', 'no-store'); next(); });
 router.use(authenticateToken, requireRole('cashier'));
 
 // Resolves the viewing cashier (the caller, or the cashier an admin names)
