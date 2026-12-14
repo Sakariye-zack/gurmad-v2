@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { NavLink, useLocation } from 'react-router-dom';
 import {
-  LayoutDashboard, Users, Users2, MapPinned, Boxes, Truck, ClipboardList, Receipt, Wallet, HandCoins, Wallet2,
+  LayoutDashboard, Landmark, BookOpen, Users, Users2, MapPinned, Boxes, Truck, ClipboardList, Receipt, Wallet, HandCoins, Wallet2,
   BarChart3, MessageSquareWarning, ShieldCheck, ShieldAlert, History, Database, Settings as SettingsIcon, LogOut,
   CalendarDays, Map, ChevronDown, Building2, DollarSign, Warehouse, ShoppingCart, FolderClosed, UserCircle2,
   ListChecks, Gauge, UserPlus, SlidersHorizontal, ArrowLeftRight,
@@ -31,11 +31,12 @@ export const NAV_LABEL_KEYS = {
   Reports: 'nav.reports', 'Collection History': 'nav.collectionHistory', Complaints: 'nav.complaints',
   Documents: 'nav.documents', 'Data Import': 'nav.dataImport', 'Data Export': 'nav.dataExport',
   'Users & Access': 'nav.usersAccess', 'Roles & Permissions': 'nav.rolesPermissions', 'Audit & Security': 'nav.auditSecurity', Backups: 'nav.backups',
+  'Finance overview': 'nav.financeOverview', Expenses: 'nav.financeExpenses', Ledger: 'nav.financeLedger', 'Owner report': 'nav.financeReport',
   'System Settings': 'nav.systemSettings', 'Account Security': 'nav.accountSecurity', 'My HR': 'nav.myHr', Tasks: 'nav.tasks',
 };
 const SUBGROUP_LABEL_KEYS = { Advanced: 'nav.group.advanced' };
 const GROUP_LABEL_KEYS = {
-  Operations: 'nav.group.operations', Financial: 'nav.group.financial', 'HR & Payroll': 'nav.group.hr',
+  Operations: 'nav.group.operations', Financial: 'nav.group.financial', Finance: 'nav.group.finance', 'HR & Payroll': 'nav.group.hr',
   Fleet: 'nav.group.fleet', Procurement: 'nav.group.procurement', Inventory: 'nav.group.inventory',
   'Reports & Complaints': 'nav.group.reports', 'Documents & Data': 'nav.group.documents', Administration: 'nav.group.administration',
 };
@@ -106,6 +107,12 @@ export const NAV = [
   // but had zero UI callers — same OPERATIONAL_ROLES set the backend
   // routes themselves require (server/routes/hrReports.js).
   { to: '/hr/reports', label: 'HR Reports', icon: BarChart3, permission: 'hr_reports.view', group: 'HR & Payroll' },
+
+  // ---- Finance (phase 4): Head of Finance team + owner ----
+  { to: '/finance', end: true, label: 'Finance overview', icon: Landmark, roles: ['admin', 'head_of_cashiers', 'gudoomiye'], group: 'Finance' },
+  { to: '/finance/expenses', label: 'Expenses', icon: Receipt, roles: ['admin', 'head_of_cashiers', 'gudoomiye'], group: 'Finance' },
+  { to: '/finance/ledger', label: 'Ledger', icon: BookOpen, roles: ['admin', 'head_of_cashiers', 'gudoomiye'], group: 'Finance' },
+  { to: '/finance/report', label: 'Owner report', icon: BarChart3, roles: ['admin', 'head_of_cashiers', 'gudoomiye'], group: 'Finance' },
 
   // ---- Fleet ----
   { to: '/fleet', end: true, label: 'Fleet Overview', icon: Gauge, roles: ['admin', 'cashier', 'collector', 'gudoomiye', 'zone_accountant'], group: 'Fleet' },
@@ -179,6 +186,7 @@ export const NAV = [
 const GROUP_ICONS = {
   'Operations': Building2,
   'Financial': DollarSign,
+  'Finance': Landmark,
   'HR & Payroll': Users2,
   'Fleet': Truck,
   'Procurement': ShoppingCart,
@@ -190,7 +198,7 @@ const GROUP_ICONS = {
 // Fixed display order — Object grouping below preserves first-seen order
 // from NAV already, but this is the single source of truth if that ever
 // drifts (e.g. an item inserted out of its group's own block by mistake).
-const GROUP_ORDER = ['Operations', 'Financial', 'HR & Payroll', 'Fleet', 'Procurement', 'Inventory', 'Reports & Complaints', 'Documents & Data', 'Administration'];
+const GROUP_ORDER = ['Operations', 'Financial', 'Finance', 'HR & Payroll', 'Fleet', 'Procurement', 'Inventory', 'Reports & Complaints', 'Documents & Data', 'Administration'];
 
 function groupNavItems() {
   const ungrouped = [];

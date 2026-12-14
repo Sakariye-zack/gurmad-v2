@@ -8,6 +8,7 @@ import { useCurrentZone } from '../hooks/useCurrentZone.js';
 import { useDashboardSummary, useOperationsToday, useSetupHealth } from '../hooks/useDashboard.js';
 import { useI18n } from '../i18n/I18nContext.jsx';
 import MoneyIntegrityCard from './MoneyIntegrityCard.jsx';
+import DashboardFinanceCards from './finance/DashboardFinanceCards.jsx';
 
 // Trends charts: their own lazy chunk, fetched only once the section is
 // near the viewport, so the Dashboard's first paint is unchanged.
@@ -282,6 +283,8 @@ function FinancialOnlyDashboard({ summary, navigate }) {
   const c = summary.cashout?.totals || {};
   return (
     <div>
+      {/* Head of Finance (not the cashier, who shares this layout) sees the finance ledger cards, like the admin's dashboard. */}
+      <RoleGate roles={['head_of_cashiers']}><DashboardFinanceCards /></RoleGate>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '16px', marginBottom: '24px' }}>
         <StatCard label={t('dash.revenue_collected')} value={`$${(r.collected || 0).toFixed(2)}`} icon={Wallet} accent="var(--success)" onClick={() => navigate('/reports?tab=revenue')} />
         <StatCard label={t('portal.nav.payments')} value={r.paymentCount || 0} icon={Receipt} onClick={() => navigate('/reports?tab=payments')} />
@@ -343,6 +346,8 @@ function FullDashboard({ summary, navigate, role }) {
         <StatCard label={t('status.pending')} value={e.pending ?? 0} icon={Clock} onClick={() => navigate('/reports?tab=history&status=pending')} />
         <StatCard label={t('dash.outstanding_balance')} value={`$${(rev.outstanding || 0).toFixed(2)}`} accent="var(--warning)" onClick={() => navigate('/financial/invoices?status=unpaid')} />
       </div>
+
+      <RoleGate roles={['admin']}><DashboardFinanceCards /></RoleGate>
 
       {TRENDS_ROLES.includes(role) && <LazyTrends role={role} />}
 

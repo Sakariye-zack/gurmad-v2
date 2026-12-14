@@ -33,6 +33,7 @@ const { pool } = require('../db');
 const { createStaffNotification, logNotificationFailure, bilingual } = require('./staffNotifications');
 const { hasOverlappingCashout, needsStatement, listUncoveredPayments, CURRENCIES, METHODS, ELECTRONIC_METHODS } = require('./cashoutCalculations');
 const { isExactlyBalanced, totalsMatch, auditTx, completeIfReadyLevel1, NOTE_MIN, NOTE_MAX } = require('./handover');
+const { postCashoutIncome } = require('./financeLedger');
 
 const fail = (status, code, message) => ({ ok: false, status, error: { code, message } });
 const r2 = (x) => Number(Number(x).toFixed(2));
@@ -219,6 +220,8 @@ async function completeIfReady(client, row) {
   await auditTx(client, { actorId: null, actorUsername: 'system', action: 'cashout.completed_dual_control', entityId: row.id,
     before: { status: 'pending' },
     after: { status: 'approved', cashout_number: row.cashout_number, creator: row.created_by, subject: row.cashier_id, acknowledged_by: row.acknowledged_by, second_confirmer_id: row.second_confirmer_id } });
+  // Phase 4: the counted money is income in the finance ledger (same transaction).
+  await postCashoutIncome(client, updated, null);
   return { row: updated, completed: true, blocker: null };
 }
 

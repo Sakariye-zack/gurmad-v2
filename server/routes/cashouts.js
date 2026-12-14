@@ -17,6 +17,7 @@ const { resolveCashierScope, resolveCollectorAccess } = require('../lib/cashierS
 const { resolveAccessContext } = require('../lib/accessResolution');
 const myCollectors = require('../lib/myCollectors');
 const cashout2 = require('../lib/cashout2');
+const financeLedger = require('../lib/financeLedger');
 const { auditTx } = require('../lib/handover');
 const { computeAssignment } = require('../lib/cashierAssignment');
 const { getTimezone } = require('../lib/autoBilling');
@@ -1650,6 +1651,9 @@ router.put('/:id/approve', authenticateToken, requireRole(...APPROVE_ROLES, 'hea
       [req.user.id, id, ackOverride]
     );
     await cashout2.recordApprovalOverrides(client, req.user, cashout, { dualOverride });
+    // Phase 4: an approved level-2 cashout is income in the finance ledger,
+    // posted in the SAME transaction (idempotent), never after the fact.
+    await financeLedger.postCashoutIncome(client, updated.rows[0], req.user);
     await client.query('COMMIT');
     await logAudit({ actorId: req.user.id, actorUsername: req.user.username, action: 'cashout.approve', entityType: 'cashout', entityId: id, before: cashout, after: updated.rows[0] });
     if (ackOverride) {

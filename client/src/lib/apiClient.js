@@ -57,11 +57,11 @@ async function request(path, options = {}) {
 // explicitly — the browser sets multipart/form-data with the correct
 // boundary itself; setting it manually breaks the boundary. Same
 // auth/error-shape handling as every other request.
-async function uploadFile(path, formData) {
+async function uploadFile(path, formData, extraHeaders = {}) {
   const token = getToken();
   const res = await fetch(`${BASE}${path}`, {
     method: 'POST',
-    headers: token ? { Authorization: `Bearer ${token}` } : {},
+    headers: { ...extraHeaders, ...(token ? { Authorization: `Bearer ${token}` } : {}) },
     body: formData,
   });
   let body = null;

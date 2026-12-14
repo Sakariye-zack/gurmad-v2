@@ -1,5 +1,9 @@
 import React, { lazy } from 'react';
 import { createBrowserRouter, Navigate } from 'react-router-dom';
+const FinanceOverviewPage = lazy(() => import('../pages/finance/FinanceOverviewPage.jsx'));
+const ExpensesPage = lazy(() => import('../pages/finance/ExpensesPage.jsx'));
+const LedgerPage = lazy(() => import('../pages/finance/LedgerPage.jsx'));
+const FinanceReportPage = lazy(() => import('../pages/finance/FinanceReportPage.jsx'));
 const AppShell = lazy(() => import('../layout/AppShell.jsx'));
 const Login = lazy(() => import('../pages/Login.jsx'));
 const Dashboard = lazy(() => import('../pages/Dashboard.jsx'));
@@ -113,6 +117,9 @@ const PortalComplaintSubmit = lazy(() => import('../portal/pages/complaints/Port
 const CollectorApp = lazy(() => import('../collector/CollectorApp.jsx'));
 import CollectorRequireAuth from '../collector/CollectorRequireAuth.jsx';
 import RequireRole from '../components/RequireRole.jsx';
+
+// Finance pages: owner + Head of Finance; the district manager reads his own district (the server scopes every row).
+const FINANCE_ROLES = ['admin', 'head_of_cashiers', 'gudoomiye'];
 const CollectorShell = lazy(() => import('../collector/CollectorShell.jsx'));
 const CollectorLoginScreen = lazy(() => import('../collector/screens/LoginScreen.jsx'));
 const CollectorHomeScreen = lazy(() => import('../collector/screens/HomeScreen.jsx'));
@@ -167,6 +174,11 @@ export const router = createBrowserRouter([
       { path: 'financial/cashouts', element: <CashoutsListPage /> },
       { path: 'financial/cashouts/:id', element: <CashoutDetailPage /> },
       { path: 'financial/my-collectors', element: <RequireRole roles={['cashier']} to="/financial/cashouts"><MyCollectorsPage /></RequireRole> },
+      // Finance (phase 4): the Head of Finance team + owner; the district manager reads his own district only (server-scoped).
+      { path: 'finance', element: <RequireRole roles={FINANCE_ROLES}><FinanceOverviewPage /></RequireRole> },
+      { path: 'finance/expenses', element: <RequireRole roles={FINANCE_ROLES}><ExpensesPage /></RequireRole> },
+      { path: 'finance/ledger', element: <RequireRole roles={FINANCE_ROLES}><LedgerPage /></RequireRole> },
+      { path: 'finance/report', element: <RequireRole roles={FINANCE_ROLES}><FinanceReportPage /></RequireRole> },
       { path: 'financial/exchange-rate', element: <ExchangeRatesPage /> },
       { path: 'reports', element: <ReportsPage /> },
       { path: 'billing', element: <BillingView /> },
