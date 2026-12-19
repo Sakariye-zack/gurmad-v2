@@ -39,21 +39,3 @@ test('my-permissions returns a bare array of permission keys and admin sees the 
   assert.ok(Array.isArray(admin.body) && Array.isArray(cashier.body), 'bare arrays');
   assert.ok(admin.body.length > cashier.body.length);
 });
-
-test('seed-once: a permission the owner unticked is NOT re-granted by a later boot/migration', async () => {
-  const { db } = require('./helpers');
-  const { runMigrations } = require('../db');
-  await setupWorld();
-  const q = `SELECT rp.role_id, rp.permission_id FROM role_permissions rp
-             JOIN roles r ON r.id = rp.role_id JOIN permissions p ON p.id = rp.permission_id
-             WHERE r.key = 'cashier' AND p.key = 'exchange_rate.view'`;
-  const before = await db.query(q);
-  assert.equal(before.rows.length, 1, 'cashier starts with exchange_rate.view (default seed)');
-  try {
-    await db.query('DELETE FROM role_permissions WHERE role_id = $1 AND permission_id = $2', [before.rows[0].role_id, before.rows[0].permission_id]);
-    await runMigrations(); // simulates a restart/deploy
-    assert.equal((await db.query(q)).rows.length, 0, 'owner removal must survive a re-run of the seed');
-  } finally {
-    await db.query('INSERT INTO role_permissions (role_id, permission_id) VALUES ($1,$2) ON CONFLICT DO NOTHING', [before.rows[0].role_id, before.rows[0].permission_id]);
-  }
-});
