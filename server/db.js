@@ -1989,6 +1989,18 @@ async function runMigrations() {
     { key: 'billing.record_payment', module: 'billing', action: 'record_payment', label: 'Record a payment', roles: ['admin', 'cashier'] },
     { key: 'cashout.approve', module: 'cashouts', action: 'approve', label: 'Approve / reject a cashout', roles: ['admin', 'gudoomiye', 'head_of_cashiers'] },
     { key: 'map.trucks_trail', module: 'map', action: 'trucks_trail', label: 'View truck GPS trails', roles: ['admin', 'gudoomiye'] },
+    // Batch 2 (documents / hr_reports / reports / dashboard): default roles equal the previous requireRole lists.
+    { key: 'documents.write', module: 'documents', action: 'write', label: 'Upload / edit / replace documents', roles: ['admin', 'gudoomiye'] },
+    { key: 'documents.archive', module: 'documents', action: 'archive', label: 'Archive / restore documents', roles: ['admin'] },
+    { key: 'documents.void', module: 'documents', action: 'void', label: 'Void documents', roles: ['admin'] },
+    { key: 'hr_reports.payroll_summary', module: 'hr_reports', action: 'payroll_summary', label: 'View HR payroll summary report', roles: ['admin', 'gudoomiye', 'zone_accountant', 'head_of_cashiers'] },
+    { key: 'hr_reports.payroll_by_zone', module: 'hr_reports', action: 'payroll_by_zone', label: 'View payroll by zone report', roles: ['admin'] },
+    { key: 'reports.operational', module: 'reports', action: 'operational', label: 'View operational reports (executive, zones, trucks, history, groups)', roles: ['admin', 'gudoomiye', 'zone_accountant'] },
+    { key: 'reports.collector_performance', module: 'reports', action: 'collector_perf', label: 'View collector performance reports', roles: ['admin', 'gudoomiye', 'zone_accountant', 'collector'] },
+    { key: 'reports.financial', module: 'reports', action: 'financial', label: 'View financial reports (revenue, invoices, payments, debts, cashouts)', roles: ['admin', 'gudoomiye', 'zone_accountant', 'head_of_cashiers', 'cashier'] },
+    { key: 'dashboard.summary', module: 'dashboard', action: 'summary', label: 'View dashboard summary', roles: ['admin', 'gudoomiye', 'zone_accountant', 'head_of_cashiers', 'cashier', 'collector'] },
+    { key: 'dashboard.charts', module: 'dashboard', action: 'charts', label: 'View dashboard charts', roles: ['admin', 'gudoomiye', 'zone_accountant'] },
+    { key: 'dashboard.operations', module: 'dashboard', action: 'operations', label: 'View dashboard operations panel and setup health', roles: ['admin', 'gudoomiye'] },
     { key: 'users.manage', module: 'users', action: 'manage', label: 'Create / edit user accounts', roles: ['admin'] },
     { key: 'settings.manage', module: 'settings', action: 'manage', label: 'Edit system settings', roles: ['admin'] },
   ];

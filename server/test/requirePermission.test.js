@@ -49,3 +49,13 @@ test('requireRole is unchanged for existing call sites (admin bypass + role list
   assert.equal(run(mw, { role: 'cashier' }).nextCalled, true);
   assert.equal(run(mw, { role: 'collector' }).status, 403);
 });
+
+test('hasPermission: same rule as requirePermission (admin true, granted true, everything else false)', () => {
+  const { hasPermission } = require('../middleware/auth');
+  assert.equal(hasPermission({ role: 'admin', permissions: [] }, 'reports.financial'), true);
+  assert.equal(hasPermission({ role: 'cashier', permissions: ['reports.financial'] }, 'reports.financial'), true);
+  assert.equal(hasPermission({ role: 'cashier', permissions: ['reports.operational'] }, 'reports.financial'), false);
+  assert.equal(hasPermission({ role: 'cashier' }, 'reports.financial'), false);
+  assert.equal(hasPermission({ role: 'cashier', permissions: 'reports.financial' }, 'reports.financial'), false);
+  assert.equal(hasPermission(undefined, 'reports.financial'), false);
+});

@@ -1,6 +1,6 @@
 const express = require('express');
 const { resolveScopedZoneId } = require('../lib/zoneScope');
-const { authenticateToken, requireRole } = require('../middleware/auth');
+const { authenticateToken, requirePermission } = require('../middleware/auth');
 const {
   getHeadcountSummary, getAttendanceSummary, getLeaveSummary,
   getPayrollSummary, getPayrollByZone, getPayrollHistory,
@@ -11,8 +11,7 @@ const router = express.Router();
 // Phase 1 HR & Payroll — Spec §17/§19. Thin routes only, zero
 // calculation logic here — matches reports.js's own discipline exactly.
 // No modification to reports.js/reportsCalculations.js anywhere.
-const OPERATIONAL_ROLES = ['admin', 'gudoomiye', 'zone_accountant'];
-const PAYROLL_SUMMARY_ROLES = ['admin', 'gudoomiye', 'zone_accountant', 'head_of_cashiers'];
+// Gates are permission keys (db.js seeds the former role lists as defaults).
 const ZONE_SCOPED_ROLES = ['gudoomiye', 'zone_accountant'];
 
 function parseStrictId(raw) {
@@ -27,7 +26,7 @@ async function resolveUserZoneId(user) {
   return resolveScopedZoneId(user, { scopedRoles: ZONE_SCOPED_ROLES });
 }
 
-router.get('/headcount', authenticateToken, requireRole(...OPERATIONAL_ROLES), async (req, res) => {
+router.get('/headcount', authenticateToken, requirePermission('hr_reports.view'), async (req, res) => {
   try {
     const myZoneId = await resolveUserZoneId(req.user);
     res.json({ data: await getHeadcountSummary({ zoneId: myZoneId }) });
@@ -36,7 +35,7 @@ router.get('/headcount', authenticateToken, requireRole(...OPERATIONAL_ROLES), a
   }
 });
 
-router.get('/attendance-summary', authenticateToken, requireRole(...OPERATIONAL_ROLES), async (req, res) => {
+router.get('/attendance-summary', authenticateToken, requirePermission('hr_reports.view'), async (req, res) => {
   const { period_start, period_end } = req.query;
   if (!period_start || !period_end) return res.status(400).json({ error: { message: 'period_start and period_end are required.', code: 'VALIDATION' } });
   try {
@@ -47,7 +46,7 @@ router.get('/attendance-summary', authenticateToken, requireRole(...OPERATIONAL_
   }
 });
 
-router.get('/leave-summary', authenticateToken, requireRole(...OPERATIONAL_ROLES), async (req, res) => {
+router.get('/leave-summary', authenticateToken, requirePermission('hr_reports.view'), async (req, res) => {
   const { period_start, period_end } = req.query;
   if (!period_start || !period_end) return res.status(400).json({ error: { message: 'period_start and period_end are required.', code: 'VALIDATION' } });
   try {
@@ -58,7 +57,7 @@ router.get('/leave-summary', authenticateToken, requireRole(...OPERATIONAL_ROLES
   }
 });
 
-router.get('/payroll-summary', authenticateToken, requireRole(...PAYROLL_SUMMARY_ROLES), async (req, res) => {
+router.get('/payroll-summary', authenticateToken, requirePermission('hr_reports.payroll_summary'), async (req, res) => {
   const payrollPeriodId = parseStrictId(req.query.payroll_period_id);
   if (payrollPeriodId === null) return res.status(400).json({ error: { message: 'payroll_period_id is required.', code: 'VALIDATION' } });
   try {
@@ -69,7 +68,7 @@ router.get('/payroll-summary', authenticateToken, requireRole(...PAYROLL_SUMMARY
   }
 });
 
-router.get('/payroll-by-zone', authenticateToken, requireRole('admin'), async (req, res) => {
+router.get('/payroll-by-zone', authenticateToken, requirePermission('hr_reports.payroll_by_zone'), async (req, res) => {
   const payrollPeriodId = parseStrictId(req.query.payroll_period_id);
   if (payrollPeriodId === null) return res.status(400).json({ error: { message: 'payroll_period_id is required.', code: 'VALIDATION' } });
   try {
@@ -79,7 +78,7 @@ router.get('/payroll-by-zone', authenticateToken, requireRole('admin'), async (r
   }
 });
 
-router.get('/payroll-history', authenticateToken, requireRole(...OPERATIONAL_ROLES), async (req, res) => {
+router.get('/payroll-history', authenticateToken, requirePermission('hr_reports.view'), async (req, res) => {
   const employeeId = parseStrictId(req.query.employee_id);
   if (employeeId === null) return res.status(400).json({ error: { message: 'employee_id is required.', code: 'VALIDATION' } });
   try {
