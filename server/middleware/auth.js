@@ -119,7 +119,7 @@ async function authenticateToken(req, res, next) {
 // UNCHANGED — reads req.user.role exactly as before; every existing
 // requireRole() call site across all 15 route files needs no modification.
 function requireRole(...roles) {
-  return (req, res, next) => {
+  const mw = (req, res, next) => {
     if (!req.user) {
       return res.status(401).json({ error: { message: 'Authentication required.', code: 'AUTH_REQUIRED' } });
     }
@@ -128,6 +128,54 @@ function requireRole(...roles) {
     }
     return res.status(403).json({ error: { message: 'You do not have permission to perform this action.', code: 'FORBIDDEN' } });
   };
+  // Introspection only (scripts/permissions_inventory.js); no runtime effect.
+  mw.requiredRoles = roles;
+  return mw;
+}
+
+// Permission-based authorization (Roles & Permissions page is the single source
+// of truth). req.user.permissions is resolved LIVE per request from role_permissions
+// (middleware/auth.js authenticateToken -> lib/accessResolution.js), never from the token.
+// - admin always passes (same bypass as requireRole);
+// - fail closed: missing/empty permissions -> 403;
+// - every key used here is registered so the server can refuse to boot when a key
+//   does not exist in `permissions` (a typo would otherwise lock everyone out).
+// Data scope (zone, cashier scope, ownership) and dual-control invariants are NOT
+// permissions: they stay enforced in code inside the handlers.
+const REGISTERED_PERMISSION_KEYS = new Set();
+
+function requirePermission(...keys) {
+  if (keys.length === 0) throw new Error('requirePermission needs at least one permission key');
+  for (const k of keys) {
+    if (typeof k !== 'string' || !/^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*$/.test(k)) {
+      throw new Error(`requirePermission: invalid permission key ${JSON.stringify(k)}`);
+    }
+    REGISTERED_PERMISSION_KEYS.add(k);
+  }
+  const mw = (req, res, next) => {
+    if (!req.user) {
+      return res.status(401).json({ error: { message: 'Authentication required.', code: 'AUTH_REQUIRED' } });
+    }
+    if (req.user.role === 'admin') return next();
+    const granted = Array.isArray(req.user.permissions) ? req.user.permissions : [];
+    if (keys.some((k) => granted.includes(k))) return next();
+    return res.status(403).json({ error: { message: 'You do not have permission to perform this action.', code: 'FORBIDDEN' } });
+  };
+  mw.requiredPermissions = keys;
+  return mw;
+}
+
+// Boot-time guard: throws if any key used by requirePermission() is missing from the
+// permissions table. Call after migrations have seeded permissions.
+async function assertPermissionKeysExist(db) {
+  const keys = [...REGISTERED_PERMISSION_KEYS];
+  if (keys.length === 0) return;
+  const r = await db.query('SELECT key FROM permissions WHERE key = ANY($1::text[])', [keys]);
+  const have = new Set(r.rows.map((x) => x.key));
+  const missing = keys.filter((k) => !have.has(k));
+  if (missing.length > 0) {
+    throw new Error(`Unknown permission key(s) used by requirePermission: ${missing.join(', ')}`);
+  }
 }
 
 // Issues a token in the EXACT existing claim shape ({id, username, role,
@@ -144,4 +192,4 @@ function issueStaffToken({ id, username, role, zone, tokenVersion, sid }) {
   return jwt.sign(claims, JWT_SECRET, { expiresIn: STAFF_TOKEN_TTL });
 }
 
-module.exports = { authenticateToken, requireRole, issueStaffToken, JWT_SECRET };
+module.exports = { authenticateToken, requireRole, requirePermission, assertPermissionKeysExist, REGISTERED_PERMISSION_KEYS, issueStaffToken, JWT_SECRET };

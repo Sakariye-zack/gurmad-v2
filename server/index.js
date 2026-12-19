@@ -235,6 +235,7 @@ process.on('uncaughtException', (err) => {
 const PORT = process.env.PORT || 5001;
 
 runMigrations()
+  .then(() => require('./middleware/auth').assertPermissionKeysExist(pool))
   .then(() => {
     app.listen(PORT, () => {
       console.log(`gurmad-v2-server listening on :${PORT}`);
