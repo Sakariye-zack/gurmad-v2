@@ -80,6 +80,7 @@ test('zone scope fails closed for custom roles; built-in company-wide roles are 
   assert.equal(isZoneScopedRole({ role: 'cust_anything' }), true);
   assert.equal(isZoneScopedRole({ role: '' }), true);
   assert.equal(isZoneScopedRole({}), true);
+  assert.equal(isZoneScopedRole({ role: 'portal' }), false, 'internal portal payment actor is not a user to scope');
   assert.equal(isZoneScopedRole({ role: 'admin' }), false);
   assert.equal(isZoneScopedRole({ role: 'head_of_cashiers' }), false, 'system role not listed by the caller stays company-wide');
   assert.equal(isZoneScopedRole({ role: 'head_of_cashiers' }, ['head_of_cashiers']), true);

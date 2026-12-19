@@ -34,10 +34,13 @@ const roleOf = (user) => String((user && user.role) || '').toLowerCase();
 // much data it SEES. 'admin' and system roles a caller does not list in
 // scopedRoles keep their existing company-wide behaviour.
 const SYSTEM_ROLE_KEYS = ['admin', 'gudoomiye', 'zone_accountant', 'head_of_cashiers', 'cashier', 'collector'];
+// Internal pseudo-actors (never a login, never a roles row): the customer portal's own ZAAD
+// payment recorder acts as role 'portal' (routes/customerPortal.js) and is not a user to scope.
+const INTERNAL_ACTOR_ROLES = ['portal'];
 
 function isZoneScopedRole(user, scopedRoles = DEFAULT_ZONE_SCOPED_ROLES) {
   const role = roleOf(user);
-  return scopedRoles.includes(role) || !SYSTEM_ROLE_KEYS.includes(role);
+  return scopedRoles.includes(role) || (!SYSTEM_ROLE_KEYS.includes(role) && !INTERNAL_ACTOR_ROLES.includes(role));
 }
 
 async function resolveZoneScope(user, { scopedRoles = DEFAULT_ZONE_SCOPED_ROLES, client = pool } = {}) {
