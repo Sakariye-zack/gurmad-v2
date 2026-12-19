@@ -1998,13 +1998,20 @@ async function runMigrations() {
     roleIdByKey[r.key] = res.rows[0].id;
   }
 
+  // SEED-ONCE: default role grants are applied ONLY when the permission row
+  // is created by this call. Once a permission exists, its role_permissions
+  // belong to the owner (Roles & Permissions page): a tick the owner removed
+  // must not be re-added at the next boot/deploy. To grant an EXISTING
+  // permission to an additional role in a later release, write an explicit
+  // one-off migration for it — do not edit the `roles` arrays below.
   async function seedPermission(key, module, action, label, roles) {
-    await pool.query(
-      `INSERT INTO permissions (key, module, action, label) VALUES ($1, $2, $3, $4) ON CONFLICT (key) DO NOTHING`,
+    const ins = await pool.query(
+      `INSERT INTO permissions (key, module, action, label) VALUES ($1, $2, $3, $4)
+       ON CONFLICT (key) DO NOTHING RETURNING id`,
       [key, module, action, label]
     );
-    const permRes = await pool.query('SELECT id FROM permissions WHERE key = $1', [key]);
-    const permissionId = permRes.rows[0].id;
+    if (ins.rows.length === 0) return; // already existed -> grants are owner-managed
+    const permissionId = ins.rows[0].id;
     for (const roleKey of roles) {
       await pool.query(
         `INSERT INTO role_permissions (role_id, permission_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
