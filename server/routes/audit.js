@@ -1,6 +1,6 @@
 const express = require('express');
 const { pool } = require('../db');
-const { authenticateToken, requireRole } = require('../middleware/auth');
+const { authenticateToken, requirePermission } = require('../middleware/auth');
 const { redactAuditRow } = require('../lib/auditRedaction');
 const { classify, VALID_CATEGORIES, VALID_SEVERITIES } = require('../lib/auditTaxonomy');
 const { toCsv } = require('../lib/reportsCalculations');
@@ -31,7 +31,7 @@ function csvFormulaSafe(value) {
 // deliberate absence, not an oversight. No IP field/filter exists here
 // either (Spec §16) — v2_audit_log has no ip_address column and none is
 // added by this CR.
-router.use(authenticateToken, requireRole('admin'));
+router.use(authenticateToken, requirePermission('audit.view'));
 
 function parseStrictId(raw) {
   if (raw === undefined || raw === null || raw === '') return null;
