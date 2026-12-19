@@ -1,7 +1,7 @@
 const express = require('express');
 const { pool } = require('../db');
-const { resolveZoneScope } = require('../lib/zoneScope');
-const { authenticateToken, requireRole } = require('../middleware/auth');
+const { resolveZoneScope, isZoneScopedRole } = require('../lib/zoneScope');
+const { authenticateToken, requirePermission } = require('../middleware/auth');
 const { getTimezone, localParts } = require('../lib/autoBilling');
 const { getLiveTrucks, collectorInZoneSql } = require('../lib/liveTrucks');
 
@@ -15,10 +15,9 @@ const router = express.Router();
 // plots. GET /customers reads batch_customers.status/status_at ONLY
 // (today's service status); collection-event GPS (status_lat/status_lng)
 // is a hard privacy boundary and is never selected (Spec §8/§29).
-const ALLOWED_ROLES = ['admin', 'gudoomiye', 'zone_accountant', 'head_of_cashiers'];
 const ZONE_SCOPED_ROLES = ['gudoomiye', 'zone_accountant', 'head_of_cashiers'];
 
-router.use(authenticateToken, requireRole(...ALLOWED_ROLES));
+router.use(authenticateToken, requirePermission('map.view'));
 
 function parseStrictId(raw) {
   if (raw === undefined || raw === null || raw === '') return null;
@@ -58,7 +57,7 @@ async function buildScope(req) {
   // overridden, never trusted.
   let effectiveZoneId = parsed.zone_id;
   const role = (req.user.role || '').toLowerCase();
-  if (ZONE_SCOPED_ROLES.includes(role)) {
+  if (isZoneScopedRole(req.user, ZONE_SCOPED_ROLES)) {
     effectiveZoneId = await resolveUserZoneId(req.user);
     if (effectiveZoneId === null) return { empty: true };
   }
@@ -201,7 +200,6 @@ router.get('/customers/missing-location', async (req, res) => {
 const TRAIL_POINT_CAP = 2000;
 // Today's route is more sensitive than "where is the truck now": admin and
 // gudoomiye only (ruling).
-const TRAIL_ROLES = ['admin', 'gudoomiye'];
 
 async function truckZoneScope(req) {
   let requestedZoneId = null;
@@ -210,7 +208,7 @@ async function truckZoneScope(req) {
     if (requestedZoneId === null) return { error: { status: 400, body: { error: { message: 'Invalid zone id.', code: 'VALIDATION' } } } };
   }
   const role = (req.user.role || '').toLowerCase();
-  if (ZONE_SCOPED_ROLES.includes(role)) {
+  if (isZoneScopedRole(req.user, ZONE_SCOPED_ROLES)) {
     const myZoneId = await resolveUserZoneId(req.user);
     if (myZoneId === null) return { empty: true };
     return { zoneId: myZoneId };
@@ -234,7 +232,7 @@ router.get('/trucks', async (req, res) => {
 // gudoomiye only (403 for the other map roles). Same district scoping as
 // the trucks list: a gudoomiye asking for a collector outside its district
 // gets 404 (no existence leak).
-router.get('/trucks/:employeeId/trail', requireRole(...TRAIL_ROLES), async (req, res) => {
+router.get('/trucks/:employeeId/trail', requirePermission('map.trucks_trail'), async (req, res) => {
   const employeeId = parseStrictId(req.params.employeeId);
   if (employeeId === null) return res.status(400).json({ error: { message: 'Invalid employee id.', code: 'VALIDATION' } });
   if (req.query.since !== undefined && req.query.since !== 'today') {

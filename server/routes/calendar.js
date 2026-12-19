@@ -1,7 +1,7 @@
 const express = require('express');
 const { pool } = require('../db');
-const { resolveZoneScope } = require('../lib/zoneScope');
-const { authenticateToken, requireRole } = require('../middleware/auth');
+const { resolveZoneScope, isZoneScopedRole } = require('../lib/zoneScope');
+const { authenticateToken, requirePermission } = require('../middleware/auth');
 
 const router = express.Router();
 
@@ -10,14 +10,13 @@ const router = express.Router();
 // mutation, zero touch to routes/batches.js. Batch is the sole canonical
 // calendar event (batches.start_date/end_date only — tasks.scheduled_at
 // is never referenced).
-const ALLOWED_ROLES = ['admin', 'gudoomiye', 'zone_accountant', 'head_of_cashiers'];
 const ZONE_SCOPED_ROLES = ['gudoomiye', 'zone_accountant', 'head_of_cashiers'];
 const VALID_STATUSES = ['draft', 'assigned', 'in_progress', 'partially_completed', 'completed', 'cancelled'];
 const VALID_CUSTOMER_TYPES = ['residential', 'commercial'];
 const VALID_SOURCES = ['all', 'auto', 'manual'];
 const MAX_WINDOW_DAYS = 42;
 
-router.use(authenticateToken, requireRole(...ALLOWED_ROLES));
+router.use(authenticateToken, requirePermission('calendar.view'));
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 function isValidDateString(s) {
@@ -91,7 +90,7 @@ router.get('/batches', async (req, res) => {
     // precedent's own "never trust the client" discipline.
     let effectiveZoneId = requestedZoneId;
     const role = (req.user.role || '').toLowerCase();
-    if (ZONE_SCOPED_ROLES.includes(role)) {
+    if (isZoneScopedRole(req.user, ZONE_SCOPED_ROLES)) {
       const myZoneId = await resolveUserZoneId(req.user);
       effectiveZoneId = myZoneId; // overrides any client-supplied value, including null
       if (effectiveZoneId === null) {

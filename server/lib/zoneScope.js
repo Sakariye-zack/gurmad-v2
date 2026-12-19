@@ -28,8 +28,16 @@ const NO_ZONE = -1;
 
 const roleOf = (user) => String((user && user.role) || '').toLowerCase();
 
+// The 6 built-in role keys. Any OTHER role key is a custom role created on the
+// Roles & Permissions page: it is ALWAYS zone-scoped (fail closed), whatever
+// permissions it was granted. A permission decides what a role may DO, never how
+// much data it SEES. 'admin' and system roles a caller does not list in
+// scopedRoles keep their existing company-wide behaviour.
+const SYSTEM_ROLE_KEYS = ['admin', 'gudoomiye', 'zone_accountant', 'head_of_cashiers', 'cashier', 'collector'];
+
 function isZoneScopedRole(user, scopedRoles = DEFAULT_ZONE_SCOPED_ROLES) {
-  return scopedRoles.includes(roleOf(user));
+  const role = roleOf(user);
+  return scopedRoles.includes(role) || !SYSTEM_ROLE_KEYS.includes(role);
 }
 
 async function resolveZoneScope(user, { scopedRoles = DEFAULT_ZONE_SCOPED_ROLES, client = pool } = {}) {
@@ -55,4 +63,4 @@ async function resolveScopedZoneId(user, opts) {
 
 const isNoZone = (zoneId) => zoneId === NO_ZONE;
 
-module.exports = { resolveZoneScope, resolveScopedZoneId, isZoneScopedRole, isNoZone, NO_ZONE, DEFAULT_ZONE_SCOPED_ROLES };
+module.exports = { SYSTEM_ROLE_KEYS, resolveZoneScope, resolveScopedZoneId, isZoneScopedRole, isNoZone, NO_ZONE, DEFAULT_ZONE_SCOPED_ROLES };

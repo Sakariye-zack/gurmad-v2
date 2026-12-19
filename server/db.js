@@ -1988,6 +1988,7 @@ async function runMigrations() {
   const ACTION_PERMISSIONS = [
     { key: 'billing.record_payment', module: 'billing', action: 'record_payment', label: 'Record a payment', roles: ['admin', 'cashier'] },
     { key: 'cashout.approve', module: 'cashouts', action: 'approve', label: 'Approve / reject a cashout', roles: ['admin', 'gudoomiye', 'head_of_cashiers'] },
+    { key: 'map.trucks_trail', module: 'map', action: 'trucks_trail', label: 'View truck GPS trails', roles: ['admin', 'gudoomiye'] },
     { key: 'users.manage', module: 'users', action: 'manage', label: 'Create / edit user accounts', roles: ['admin'] },
     { key: 'settings.manage', module: 'settings', action: 'manage', label: 'Edit system settings', roles: ['admin'] },
   ];
