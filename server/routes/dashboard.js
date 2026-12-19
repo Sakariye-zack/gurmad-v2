@@ -1,7 +1,7 @@
 const express = require('express');
 const { pool } = require('../db');
 const { resolveScopedZoneId, NO_ZONE } = require('../lib/zoneScope');
-const { authenticateToken, requireRole } = require('../middleware/auth');
+const { authenticateToken, requirePermission, hasPermission } = require('../middleware/auth');
 const {
   resolvePeriod, getExecutiveSummary, getRevenueForPeriod, getZonePerformance,
   getCollectorPerformance, getCashoutSummary,
@@ -25,7 +25,7 @@ async function resolveUserZoneId(user) {
   return resolveScopedZoneId(user, { scopedRoles: ZONE_SCOPED_ROLES });
 }
 
-router.get('/summary', authenticateToken, requireRole('admin', 'gudoomiye', 'zone_accountant', 'head_of_cashiers', 'cashier', 'collector'), async (req, res) => {
+router.get('/summary', authenticateToken, requirePermission('dashboard.summary'), async (req, res) => {
   const role = (req.user.role || '').toLowerCase();
   const p = resolvePeriod(req.query.period || 'today', req.query.start, req.query.end, await getTimezone());
   if (!p) return res.status(400).json({ error: { message: 'A valid period is required.', code: 'VALIDATION' } });
@@ -86,7 +86,7 @@ router.get('/summary', authenticateToken, requireRole('admin', 'gudoomiye', 'zon
 // and debt-suspension candidates (lib/debtSuspension.countDebtCandidates —
 // null while that module is not installed). Backups are admin-only (same as
 // the Backups page): null for gudoomiye.
-const OPS_ROLES = ['admin', 'gudoomiye'];
+// Gate: dashboard.operations (default admin, gudoomiye). Data scope stays zone-based below.
 
 function loadDebtCandidateCounter() {
   try {
@@ -138,7 +138,7 @@ async function opsFleetAlerts(zoneId, today) {
   return { documents: docs.length, maintenance_due: due, total: docs.length + due };
 }
 
-router.get('/operations-today', authenticateToken, requireRole(...OPS_ROLES), async (req, res) => {
+router.get('/operations-today', authenticateToken, requirePermission('dashboard.operations'), async (req, res) => {
   const role = (req.user.role || '').toLowerCase();
   try {
     const tz = await getTimezone();
@@ -188,7 +188,7 @@ router.get('/operations-today', authenticateToken, requireRole(...OPS_ROLES), as
 // same scoping as operations-today. Read-only: lists what keeps Sub Zones
 // and customers off the automatic daily lists (lib/setupHealth, shared with
 // GET /daily-lists/warnings).
-router.get('/setup-health', authenticateToken, requireRole(...OPS_ROLES), async (req, res) => {
+router.get('/setup-health', authenticateToken, requirePermission('dashboard.operations'), async (req, res) => {
   const role = (req.user.role || '').toLowerCase();
   try {
     const { getSetupHealth, emptySetupHealth } = require('../lib/setupHealth');
@@ -206,14 +206,13 @@ router.get('/setup-health', authenticateToken, requireRole(...OPS_ROLES), async 
 // user without a district gets zero-filled, empty series — fail closed).
 // Read-only; every series reuses the definition that owns it
 // (lib/dashboardCharts.js). Fleet cost is for the roles that already see
-// fleet on the dashboard (OPS_ROLES: admin, gudoomiye); null otherwise.
+// fleet on the dashboard (dashboard.operations: admin, gudoomiye by default); null otherwise.
 // A short in-memory cache (60 s) per scope keeps a busy dashboard cheap.
-const CHART_ROLES = ['admin', 'gudoomiye', 'zone_accountant'];
 const CHART_CACHE_MS = 60 * 1000;
 const CHART_CACHE_MAX = 200;
 const chartCache = new Map();
 
-router.get('/charts', authenticateToken, requireRole(...CHART_ROLES), async (req, res) => {
+router.get('/charts', authenticateToken, requirePermission('dashboard.charts'), async (req, res) => {
   const charts = require('../lib/dashboardCharts');
   const days = charts.parseDays(req.query.days);
   if (days === null) return res.status(400).json({ error: { message: `days must be one of: ${charts.ALLOWED_DAYS.join(', ')}.`, code: 'VALIDATION' } });
@@ -221,7 +220,7 @@ router.get('/charts', authenticateToken, requireRole(...CHART_ROLES), async (req
   try {
     const tz = await getTimezone();
     const zoneId = await resolveUserZoneId(req.user);
-    const includeFleet = OPS_ROLES.includes(role);
+    const includeFleet = hasPermission(req.user, 'dashboard.operations');
     const noZone = zoneId === NO_ZONE || (role !== 'admin' && zoneId === null);
     if (noZone) {
       const win = charts.resolveWindow(days, tz);

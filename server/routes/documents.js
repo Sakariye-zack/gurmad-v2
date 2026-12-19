@@ -3,7 +3,7 @@ const crypto = require('crypto');
 const multer = require('multer');
 const { pool, logAudit } = require('../db');
 const { resolveScopedZoneId, NO_ZONE } = require('../lib/zoneScope');
-const { authenticateToken, requireRole } = require('../middleware/auth');
+const { authenticateToken, requirePermission } = require('../middleware/auth');
 const { putFile, getFileStream, fileExists, UPLOAD_DIR } = require('../lib/documentStorage');
 const { sniffFileType } = require('../lib/fileSniff');
 const { rejectIfInfected } = require('../lib/virusScan');
@@ -17,9 +17,9 @@ const router = express.Router();
 // ever inserted into document_attachments by any route below.
 
 const ZONE_SCOPED_ROLES = ['gudoomiye', 'zone_accountant'];
-const VIEW_ROLES = ['admin', 'gudoomiye', 'zone_accountant', 'head_of_cashiers', 'cashier'];
-const UPLOAD_ROLES = ['admin', 'gudoomiye'];
-const ADMIN_ONLY = ['admin'];
+// Gates are permission keys (seeded in db.js with the former role lists as defaults).
+const CAN_VIEW = requirePermission('documents.view');
+const CAN_WRITE = requirePermission('documents.write');
 
 // documents.category — LOCKED by explicit Business-Owner decision
 // (Phase 5 Decisions Amendment). Exactly these 9 values. Never extend,
@@ -102,7 +102,7 @@ async function loadDocumentWithAccessCheck(user, docId, client = pool) {
 // Upload
 // ============================================================
 
-router.post('/', authenticateToken, requireRole(...UPLOAD_ROLES), upload.single('file'), async (req, res) => {
+router.post('/', authenticateToken, CAN_WRITE, upload.single('file'), async (req, res) => {
   if (!req.file) {
     return res.status(400).json({ error: { message: 'A file is required, or its type is not allowed. Supported: PDF, DOC, DOCX, XLS, XLSX, CSV, JPG, PNG, WEBP.', code: 'VALIDATION' } });
   }
@@ -130,7 +130,8 @@ router.post('/', authenticateToken, requireRole(...UPLOAD_ROLES), upload.single(
 
   const role = (req.user.role || '').toLowerCase();
   let targetZoneId = null;
-  if (role === 'gudoomiye') {
+  // Every non-admin writer (gudoomiye AND any custom role) is pinned to its own zone; never company-wide.
+  if (role !== 'admin') {
     targetZoneId = await resolveUserZoneId(req.user);
     if (targetZoneId === null || targetZoneId === NO_ZONE) return res.status(403).json({ error: { message: 'Your account has no resolvable zone.', code: 'FORBIDDEN' } });
   } else if (zone_id !== undefined && zone_id !== null && zone_id !== '') {
@@ -188,7 +189,7 @@ router.post('/', authenticateToken, requireRole(...UPLOAD_ROLES), upload.single(
 // List / Detail
 // ============================================================
 
-router.get('/', authenticateToken, requireRole(...VIEW_ROLES), async (req, res) => {
+router.get('/', authenticateToken, CAN_VIEW, async (req, res) => {
   try {
     const myZoneId = await resolveUserZoneId(req.user);
     const params = [];
@@ -224,7 +225,7 @@ router.get('/', authenticateToken, requireRole(...VIEW_ROLES), async (req, res) 
   }
 });
 
-router.get('/:id', authenticateToken, requireRole(...VIEW_ROLES), async (req, res) => {
+router.get('/:id', authenticateToken, CAN_VIEW, async (req, res) => {
   const id = parseStrictId(req.params.id);
   if (id === null) return res.status(400).json({ error: { message: 'Invalid document id.', code: 'VALIDATION' } });
   try {
@@ -240,7 +241,7 @@ router.get('/:id', authenticateToken, requireRole(...VIEW_ROLES), async (req, re
 // Download / Preview
 // ============================================================
 
-router.get('/:id/file', authenticateToken, requireRole(...VIEW_ROLES), async (req, res) => {
+router.get('/:id/file', authenticateToken, CAN_VIEW, async (req, res) => {
   const id = parseStrictId(req.params.id);
   if (id === null) return res.status(400).json({ error: { message: 'Invalid document id.', code: 'VALIDATION' } });
   try {
@@ -266,7 +267,7 @@ router.get('/:id/file', authenticateToken, requireRole(...VIEW_ROLES), async (re
 // Metadata edit
 // ============================================================
 
-router.put('/:id', authenticateToken, requireRole(...UPLOAD_ROLES), async (req, res) => {
+router.put('/:id', authenticateToken, CAN_WRITE, async (req, res) => {
   const id = parseStrictId(req.params.id);
   if (id === null) return res.status(400).json({ error: { message: 'Invalid document id.', code: 'VALIDATION' } });
   const { title, category, description } = req.body;
@@ -311,7 +312,7 @@ router.put('/:id', authenticateToken, requireRole(...UPLOAD_ROLES), async (req, 
 // Replace (void-and-replace)
 // ============================================================
 
-router.post('/:id/replace', authenticateToken, requireRole(...UPLOAD_ROLES), upload.single('file'), async (req, res) => {
+router.post('/:id/replace', authenticateToken, CAN_WRITE, upload.single('file'), async (req, res) => {
   const id = parseStrictId(req.params.id);
   if (id === null) return res.status(400).json({ error: { message: 'Invalid document id.', code: 'VALIDATION' } });
   if (!req.file) {
@@ -411,10 +412,20 @@ router.post('/:id/replace', authenticateToken, requireRole(...UPLOAD_ROLES), upl
 // transition) and checking rowCount to detect the race loser. This is a
 // concurrency-safety fix only — no lifecycle rule changes.
 
-router.put('/:id/archive', authenticateToken, requireRole(...ADMIN_ONLY), async (req, res) => {
+// archive / restore / void were admin-only (company-wide). They are now permission keys, so a custom
+// role may hold them: any non-admin is held to the same zone scope as view/edit (fail closed).
+async function denyIfOutOfScope(req, res, id) {
+  if ((req.user.role || '').toLowerCase() === 'admin') return false;
+  const access = await loadDocumentWithAccessCheck(req.user, id);
+  if (access.error) { res.status(access.error.status).json({ error: { message: access.error.message, code: access.error.code } }); return true; }
+  return false;
+}
+
+router.put('/:id/archive', authenticateToken, requirePermission('documents.archive'), async (req, res) => {
   const id = parseStrictId(req.params.id);
   if (id === null) return res.status(400).json({ error: { message: 'Invalid document id.', code: 'VALIDATION' } });
   try {
+    if (await denyIfOutOfScope(req, res, id)) return;
     const updated = await pool.query(`UPDATE documents SET status = 'archived', updated_at = CURRENT_TIMESTAMP WHERE id = $1 AND status = 'active' RETURNING *`, [id]);
     if (updated.rows.length === 0) {
       const current = await pool.query('SELECT status FROM documents WHERE id = $1', [id]);
@@ -428,10 +439,11 @@ router.put('/:id/archive', authenticateToken, requireRole(...ADMIN_ONLY), async 
   }
 });
 
-router.put('/:id/restore', authenticateToken, requireRole(...ADMIN_ONLY), async (req, res) => {
+router.put('/:id/restore', authenticateToken, requirePermission('documents.archive'), async (req, res) => {
   const id = parseStrictId(req.params.id);
   if (id === null) return res.status(400).json({ error: { message: 'Invalid document id.', code: 'VALIDATION' } });
   try {
+    if (await denyIfOutOfScope(req, res, id)) return;
     const updated = await pool.query(`UPDATE documents SET status = 'active', updated_at = CURRENT_TIMESTAMP WHERE id = $1 AND status = 'archived' RETURNING *`, [id]);
     if (updated.rows.length === 0) {
       const current = await pool.query('SELECT status FROM documents WHERE id = $1', [id]);
@@ -445,12 +457,13 @@ router.put('/:id/restore', authenticateToken, requireRole(...ADMIN_ONLY), async 
   }
 });
 
-router.put('/:id/void', authenticateToken, requireRole(...ADMIN_ONLY), async (req, res) => {
+router.put('/:id/void', authenticateToken, requirePermission('documents.void'), async (req, res) => {
   const id = parseStrictId(req.params.id);
   if (id === null) return res.status(400).json({ error: { message: 'Invalid document id.', code: 'VALIDATION' } });
   const reason = (req.body?.reason || '').trim();
   if (!reason) return res.status(400).json({ error: { message: 'A reason is required to void a document.', code: 'VALIDATION' } });
   try {
+    if (await denyIfOutOfScope(req, res, id)) return;
     const updated = await pool.query(
       `UPDATE documents SET status = 'voided', voided_reason = $1, voided_by = $2, voided_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE id = $3 AND status != 'voided' RETURNING *`,
       [reason, req.user.id, id]

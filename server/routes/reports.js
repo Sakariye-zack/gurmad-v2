@@ -1,7 +1,7 @@
 const express = require('express');
 const { pool, logAudit } = require('../db');
 const { resolveScopedZoneId } = require('../lib/zoneScope');
-const { authenticateToken, requireRole } = require('../middleware/auth');
+const { authenticateToken, requirePermission, hasPermission } = require('../middleware/auth');
 const {
   resolvePeriod, getExecutiveSummary, getCollectorPerformance, getCollectorDaily, getZonePerformance, getTruckPerformance,
   getCollectionHistory, getRevenueForPeriod, getInvoicesSummary, getPaymentsSummary, getDebtsSummary,
@@ -16,9 +16,12 @@ const router = express.Router();
 // — rejected 403 before any query runs, never "compute then strip
 // fields." Same local zone-scope pattern as every closed module.
 const ZONE_SCOPED_ROLES = ['gudoomiye', 'zone_accountant'];
-const OPERATIONAL_ROLES = ['admin', 'gudoomiye', 'zone_accountant'];
-const COLLECTOR_ROLES = ['collector'];
-const FINANCIAL_ROLES = ['admin', 'gudoomiye', 'zone_accountant', 'head_of_cashiers', 'cashier'];
+// Gates are permission keys (db.js seeds the former role lists as defaults):
+// reports.operational (admin, gudoomiye, zone_accountant), reports.collector_performance (+ collector),
+// reports.financial (admin, gudoomiye, zone_accountant, head_of_cashiers, cashier).
+const OPERATIONAL = requirePermission('reports.operational');
+const COLLECTOR_PERF = requirePermission('reports.collector_performance');
+const FINANCIAL = requirePermission('reports.financial');
 const READ_ONLY_ROLES = ['zone_accountant']; // documented — no write routes exist in this module anyway
 
 function parseStrictId(raw) {
@@ -51,12 +54,12 @@ async function parsePeriodFromQuery(req) {
 // not the disclosed simplification: Collector gets Collector Performance
 // instead, not a scoped-down Executive Summary, per the Implementation
 // Report's own note) ----------
-router.get('/executive-summary', authenticateToken, requireRole(...OPERATIONAL_ROLES), async (req, res) => {
+router.get('/executive-summary', authenticateToken, OPERATIONAL, async (req, res) => {
   const p = await parsePeriodFromQuery(req);
   if (!p) return res.status(400).json({ error: { message: 'A valid period is required.', code: 'VALIDATION' } });
   try {
     const myZoneId = await resolveUserZoneId(req.user);
-    const includeFinancial = FINANCIAL_ROLES.includes((req.user.role || '').toLowerCase());
+    const includeFinancial = hasPermission(req.user, 'reports.financial');
     const data = await getExecutiveSummary({ zoneId: myZoneId, periodStart: p.start, periodEnd: p.end, includeFinancial });
     res.json({ data });
   } catch (err) {
@@ -65,7 +68,7 @@ router.get('/executive-summary', authenticateToken, requireRole(...OPERATIONAL_R
 });
 
 // ---------- B. Collector Performance ----------
-router.get('/collector-performance', authenticateToken, requireRole(...OPERATIONAL_ROLES, ...COLLECTOR_ROLES), async (req, res) => {
+router.get('/collector-performance', authenticateToken, COLLECTOR_PERF, async (req, res) => {
   const p = await parsePeriodFromQuery(req);
   if (!p) return res.status(400).json({ error: { message: 'A valid period is required.', code: 'VALIDATION' } });
   try {
@@ -115,7 +118,7 @@ async function resolveDrillEmployee(req, rawId, p, myZoneId) {
   return { employeeId };
 }
 
-router.get('/collector-performance/:employeeId/daily', authenticateToken, requireRole(...OPERATIONAL_ROLES, ...COLLECTOR_ROLES), async (req, res) => {
+router.get('/collector-performance/:employeeId/daily', authenticateToken, COLLECTOR_PERF, async (req, res) => {
   const p = await parsePeriodFromQuery(req);
   if (!p) return res.status(400).json({ error: { message: 'A valid period is required.', code: 'VALIDATION' } });
   try {
@@ -130,11 +133,11 @@ router.get('/collector-performance/:employeeId/daily', authenticateToken, requir
 });
 
 // ---------- C. Zone Performance ----------
-router.get('/zone-performance', authenticateToken, requireRole(...OPERATIONAL_ROLES), async (req, res) => {
+router.get('/zone-performance', authenticateToken, OPERATIONAL, async (req, res) => {
   const p = await parsePeriodFromQuery(req);
   if (!p) return res.status(400).json({ error: { message: 'A valid period is required.', code: 'VALIDATION' } });
   try {
-    const includeFinancial = FINANCIAL_ROLES.includes((req.user.role || '').toLowerCase());
+    const includeFinancial = hasPermission(req.user, 'reports.financial');
     let data = await getZonePerformance({ periodStart: p.start, periodEnd: p.end, includeFinancial });
     const myZoneId = await resolveUserZoneId(req.user);
     if (myZoneId !== null) data = data.filter((r) => r.zone_id === myZoneId);
@@ -145,7 +148,7 @@ router.get('/zone-performance', authenticateToken, requireRole(...OPERATIONAL_RO
 });
 
 // ---------- D. Truck Performance ----------
-router.get('/truck-performance', authenticateToken, requireRole(...OPERATIONAL_ROLES), async (req, res) => {
+router.get('/truck-performance', authenticateToken, OPERATIONAL, async (req, res) => {
   const p = await parsePeriodFromQuery(req);
   if (!p) return res.status(400).json({ error: { message: 'A valid period is required.', code: 'VALIDATION' } });
   try {
@@ -159,7 +162,7 @@ router.get('/truck-performance', authenticateToken, requireRole(...OPERATIONAL_R
 });
 
 // ---------- E. Collection History ----------
-router.get('/collection-history', authenticateToken, requireRole(...OPERATIONAL_ROLES), async (req, res) => {
+router.get('/collection-history', authenticateToken, OPERATIONAL, async (req, res) => {
   const p = await parsePeriodFromQuery(req);
   if (!p) return res.status(400).json({ error: { message: 'A valid period is required.', code: 'VALIDATION' } });
   try {
@@ -177,7 +180,7 @@ router.get('/collection-history', authenticateToken, requireRole(...OPERATIONAL_
 });
 
 // ---------- F. Revenue ----------
-router.get('/revenue', authenticateToken, requireRole(...FINANCIAL_ROLES), async (req, res) => {
+router.get('/revenue', authenticateToken, FINANCIAL, async (req, res) => {
   const p = await parsePeriodFromQuery(req);
   if (!p) return res.status(400).json({ error: { message: 'A valid period is required.', code: 'VALIDATION' } });
   try {
@@ -194,7 +197,7 @@ router.get('/revenue', authenticateToken, requireRole(...FINANCIAL_ROLES), async
 });
 
 // ---------- Invoices / Payments / Debts summaries ----------
-router.get('/invoices-summary', authenticateToken, requireRole(...FINANCIAL_ROLES), async (req, res) => {
+router.get('/invoices-summary', authenticateToken, FINANCIAL, async (req, res) => {
   const p = await parsePeriodFromQuery(req);
   if (!p) return res.status(400).json({ error: { message: 'A valid period is required.', code: 'VALIDATION' } });
   try {
@@ -208,7 +211,7 @@ router.get('/invoices-summary', authenticateToken, requireRole(...FINANCIAL_ROLE
   }
 });
 
-router.get('/payments-summary', authenticateToken, requireRole(...FINANCIAL_ROLES), async (req, res) => {
+router.get('/payments-summary', authenticateToken, FINANCIAL, async (req, res) => {
   const p = await parsePeriodFromQuery(req);
   if (!p) return res.status(400).json({ error: { message: 'A valid period is required.', code: 'VALIDATION' } });
   try {
@@ -224,7 +227,7 @@ router.get('/payments-summary', authenticateToken, requireRole(...FINANCIAL_ROLE
   }
 });
 
-router.get('/debts-summary', authenticateToken, requireRole(...FINANCIAL_ROLES), async (req, res) => {
+router.get('/debts-summary', authenticateToken, FINANCIAL, async (req, res) => {
   const p = await parsePeriodFromQuery(req);
   if (!p) return res.status(400).json({ error: { message: 'A valid period is required.', code: 'VALIDATION' } });
   try {
@@ -239,7 +242,7 @@ router.get('/debts-summary', authenticateToken, requireRole(...FINANCIAL_ROLES),
 });
 
 // ---------- G. Cashout / Reconciliation ----------
-router.get('/cashout-summary', authenticateToken, requireRole(...FINANCIAL_ROLES), async (req, res) => {
+router.get('/cashout-summary', authenticateToken, FINANCIAL, async (req, res) => {
   const p = await parsePeriodFromQuery(req);
   if (!p) return res.status(400).json({ error: { message: 'A valid period is required.', code: 'VALIDATION' } });
   try {
@@ -254,7 +257,7 @@ router.get('/cashout-summary', authenticateToken, requireRole(...FINANCIAL_ROLES
 });
 
 // ---------- H. Financial Summary ----------
-router.get('/financial-summary', authenticateToken, requireRole(...FINANCIAL_ROLES), async (req, res) => {
+router.get('/financial-summary', authenticateToken, FINANCIAL, async (req, res) => {
   const p = await parsePeriodFromQuery(req);
   if (!p) return res.status(400).json({ error: { message: 'A valid period is required.', code: 'VALIDATION' } });
   try {
@@ -269,40 +272,40 @@ router.get('/financial-summary', authenticateToken, requireRole(...FINANCIAL_ROL
 // ---------- CSV export (§12/§13: identical calc/filter/RBAC path as the
 // visible report; audited per §19) ----------
 const EXPORTABLE = {
-  'collector-performance': { roles: [...OPERATIONAL_ROLES, ...COLLECTOR_ROLES], fn: 'collector', columns: [
+  'collector-performance': { perm: 'reports.collector_performance', fn: 'collector', columns: [
     { key: 'collector_name', label: 'Collector' }, { key: 'zone_name', label: 'Zone' }, { key: 'assigned', label: 'Assigned' },
     { key: 'serviced', label: 'Serviced' }, { key: 'missed', label: 'Missed' }, { key: 'skipped', label: 'Skipped' },
     { key: 'rescheduled', label: 'Rescheduled' }, { key: 'completionRate', label: 'Completion %' },
   ] },
   // F5 Collectors tab: the extended collector report and its daily drill-down.
-  'collectors': { roles: [...OPERATIONAL_ROLES, ...COLLECTOR_ROLES], fn: 'collector', columns: [
+  'collectors': { perm: 'reports.collector_performance', fn: 'collector', columns: [
     { key: 'collector_name', label: 'Collector' }, { key: 'zone_name', label: 'Zone' }, { key: 'assigned', label: 'Assigned' },
     { key: 'serviced', label: 'Serviced' }, { key: 'missed', label: 'Missed' }, { key: 'completionRate', label: 'Completion %' },
     { key: 'overrides', label: 'Overrides' }, { key: 'no_location', label: 'No location' },
     { key: 'avg_proof_distance_m', label: 'Avg distance (m)' }, { key: 'km_driven', label: 'Km driven' },
     { key: 'first_visit_at', label: 'First visit' }, { key: 'last_visit_at', label: 'Last visit' },
   ] },
-  'collector-daily': { roles: [...OPERATIONAL_ROLES, ...COLLECTOR_ROLES], fn: 'collectorDaily', columns: [
+  'collector-daily': { perm: 'reports.collector_performance', fn: 'collectorDaily', columns: [
     { key: 'day', label: 'Date' }, { key: 'assigned', label: 'Assigned' }, { key: 'serviced', label: 'Serviced' },
     { key: 'missed', label: 'Missed' }, { key: 'completionRate', label: 'Completion %' }, { key: 'overrides', label: 'Overrides' },
     { key: 'no_location', label: 'No location' }, { key: 'avg_proof_distance_m', label: 'Avg distance (m)' },
     { key: 'km_driven', label: 'Km driven' }, { key: 'first_visit_at', label: 'First visit' }, { key: 'last_visit_at', label: 'Last visit' },
   ] },
-  'zone-performance': { roles: OPERATIONAL_ROLES, fn: 'zone', columns: [
+  'zone-performance': { perm: 'reports.operational', fn: 'zone', columns: [
     { key: 'zone_name', label: 'Zone' }, { key: 'batches', label: 'Batches' }, { key: 'assigned_customers', label: 'Assigned' },
     { key: 'serviced', label: 'Serviced' }, { key: 'missed', label: 'Missed' }, { key: 'skipped', label: 'Skipped' },
     { key: 'rescheduled', label: 'Rescheduled' }, { key: 'completionRate', label: 'Completion %' },
   ] },
-  'invoices-summary': { roles: FINANCIAL_ROLES, fn: 'invoices', columns: [
+  'invoices-summary': { perm: 'reports.financial', fn: 'invoices', columns: [
     { key: 'invoice_number', label: 'Invoice' }, { key: 'customer_name', label: 'Customer' }, { key: 'invoice_total', label: 'Total' },
     { key: 'currency', label: 'Currency' }, { key: 'status', label: 'Status' }, { key: 'created_at', label: 'Date' },
   ] },
-  'payments-summary': { roles: FINANCIAL_ROLES, fn: 'payments', columns: [
+  'payments-summary': { perm: 'reports.financial', fn: 'payments', columns: [
     { key: 'invoice_number', label: 'Invoice' }, { key: 'customer_name', label: 'Customer' }, { key: 'amount', label: 'Amount' },
     { key: 'currency', label: 'Currency' }, { key: 'amount_usd', label: 'USD Value' }, { key: 'method', label: 'Method' },
     { key: 'status', label: 'Status' }, { key: 'created_at', label: 'Date' },
   ] },
-  'debts-summary': { roles: FINANCIAL_ROLES, fn: 'debts', columns: [
+  'debts-summary': { perm: 'reports.financial', fn: 'debts', columns: [
     { key: 'customer_name', label: 'Customer' }, { key: 'amount', label: 'Amount' }, { key: 'currency', label: 'Currency' },
     { key: 'remaining', label: 'Remaining' }, { key: 'status', label: 'Status' }, { key: 'created_at', label: 'Date' },
   ] },
@@ -313,21 +316,21 @@ const EXPORTABLE = {
   // exposed anywhere in the UI. A cashier/gudoomiye trying to
   // reconcile who was actually serviced vs missed/skipped over a
   // period had to read a live on-screen table, not a keepable record.
-  'collection-history': { roles: OPERATIONAL_ROLES, fn: 'history', columns: [
+  'collection-history': { perm: 'reports.operational', fn: 'history', columns: [
     { key: 'customer_name', label: 'Customer' }, { key: 'customer_number', label: 'Customer #' }, { key: 'batch_code', label: 'Batch' },
     { key: 'zone_name', label: 'Zone' }, { key: 'status', label: 'Status' }, { key: 'status_at', label: 'Date' },
   ] },
 };
 
-// Manual per-category role check (not requireRole middleware, since the
-// allowed role set varies per category) — same 403-before-any-query
+// Manual per-category permission check (not middleware, since the required
+// key varies per category) — same 403-before-any-query
 // guarantee: the role check happens before any report function runs.
 router.get('/:category/export.csv', authenticateToken, async (req, res) => {
   const category = req.params.category;
   const def = EXPORTABLE[category];
   if (!def) return res.status(404).json({ error: { message: 'Unknown export category.', code: 'NOT_FOUND' } });
   const role = (req.user.role || '').toLowerCase();
-  if (role !== 'admin' && !def.roles.includes(role)) {
+  if (!hasPermission(req.user, def.perm)) {
     return res.status(403).json({ error: { message: 'You do not have permission to export this report.', code: 'FORBIDDEN' } });
   }
   const p = await parsePeriodFromQuery(req);
@@ -375,7 +378,7 @@ router.get('/:category/export.csv', authenticateToken, async (req, res) => {
 // to customers.group_id — so a later customer Group move never changes an
 // already-reported number for a past batch. Financial attribution is
 // deliberately untouched: neither endpoint reads invoices/payments. ----------
-router.get('/groups/:id/summary', authenticateToken, requireRole(...OPERATIONAL_ROLES), async (req, res) => {
+router.get('/groups/:id/summary', authenticateToken, OPERATIONAL, async (req, res) => {
   const groupId = parseStrictId(req.params.id);
   if (groupId === null) return res.status(400).json({ error: { message: 'Invalid group id.', code: 'VALIDATION' } });
   try {
@@ -405,7 +408,7 @@ router.get('/groups/:id/summary', authenticateToken, requireRole(...OPERATIONAL_
   }
 });
 
-router.get('/groups/:id/collector-performance', authenticateToken, requireRole(...OPERATIONAL_ROLES), async (req, res) => {
+router.get('/groups/:id/collector-performance', authenticateToken, OPERATIONAL, async (req, res) => {
   const groupId = parseStrictId(req.params.id);
   if (groupId === null) return res.status(400).json({ error: { message: 'Invalid group id.', code: 'VALIDATION' } });
   try {

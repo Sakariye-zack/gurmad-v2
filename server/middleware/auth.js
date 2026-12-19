@@ -165,6 +165,14 @@ function requirePermission(...keys) {
   return mw;
 }
 
+// Non-middleware form of the same rule, for handlers whose required key varies per
+// request (e.g. the report CSV export categories). Admin true; fail closed otherwise.
+function hasPermission(user, key) {
+  if (!user) return false;
+  if (user.role === 'admin') return true;
+  return Array.isArray(user.permissions) && user.permissions.includes(key);
+}
+
 // Boot-time guard: throws if any key used by requirePermission() is missing from the
 // permissions table. Call after migrations have seeded permissions.
 async function assertPermissionKeysExist(db) {
@@ -192,4 +200,4 @@ function issueStaffToken({ id, username, role, zone, tokenVersion, sid }) {
   return jwt.sign(claims, JWT_SECRET, { expiresIn: STAFF_TOKEN_TTL });
 }
 
-module.exports = { authenticateToken, requireRole, requirePermission, assertPermissionKeysExist, REGISTERED_PERMISSION_KEYS, issueStaffToken, JWT_SECRET };
+module.exports = { authenticateToken, requireRole, requirePermission, hasPermission, assertPermissionKeysExist, REGISTERED_PERMISSION_KEYS, issueStaffToken, JWT_SECRET };
