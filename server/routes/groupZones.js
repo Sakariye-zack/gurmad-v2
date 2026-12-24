@@ -1,14 +1,16 @@
 const express = require('express');
 const { pool, logAudit } = require('../db');
-const { resolveScopedZoneId } = require('../lib/zoneScope');
-const { authenticateToken, requireRole } = require('../middleware/auth');
+const { resolveScopedZoneId, isZoneScopedRole } = require('../lib/zoneScope');
+const { authenticateToken, requirePermission } = require('../middleware/auth');
 
 const router = express.Router();
 
 // Zone level between Group and Sub Zone (routes). Roles and zone-access
 // checks mirror groups.js exactly.
-const VIEW_ROLES = ['admin', 'gudoomiye', 'zone_accountant', 'collector'];
-const WRITE_ROLES = ['admin', 'gudoomiye'];
+// Zones under a group belong to the Groups module: same permission keys as routes/groups.js
+// (db.js seeds groups.view = admin/gudoomiye/zone_accountant/collector, groups.write = admin/gudoomiye).
+const CAN_VIEW = requirePermission('groups.view');
+const CAN_WRITE = requirePermission('groups.write');
 const ZONE_SCOPED_ROLES = ['gudoomiye', 'zone_accountant'];
 const VALID_STATUSES = ['active', 'inactive'];
 const CODE_RE = /^.{1,30}$/;
@@ -27,13 +29,14 @@ async function resolveUserZoneId(user) {
 }
 
 async function assertZoneAccess(user, districtId) {
-  if (!ZONE_SCOPED_ROLES.includes((user.role || '').toLowerCase())) return true;
+  // Custom roles are always zone-scoped (fail closed), never company-wide.
+  if (!isZoneScopedRole(user, ZONE_SCOPED_ROLES)) return true;
   const myZoneId = await resolveUserZoneId(user);
   return myZoneId !== null && myZoneId === districtId;
 }
 
 // GET /api/v2/group-zones?group_id=
-router.get('/', authenticateToken, requireRole(...VIEW_ROLES), async (req, res) => {
+router.get('/', authenticateToken, CAN_VIEW, async (req, res) => {
   try {
     const where = [];
     const params = [];
@@ -74,7 +77,7 @@ router.get('/', authenticateToken, requireRole(...VIEW_ROLES), async (req, res) 
 });
 
 // GET /api/v2/group-zones/:id — with its Sub Zones.
-router.get('/:id', authenticateToken, requireRole(...VIEW_ROLES), async (req, res) => {
+router.get('/:id', authenticateToken, CAN_VIEW, async (req, res) => {
   const id = parseStrictId(req.params.id);
   if (id === null) return res.status(400).json({ error: { message: 'Invalid zone id.', code: 'VALIDATION' } });
   try {
@@ -131,7 +134,7 @@ function validateInput(body, { partial = false } = {}) {
 }
 
 // POST /api/v2/group-zones — admin, gudoomiye (own district).
-router.post('/', authenticateToken, requireRole(...WRITE_ROLES), async (req, res) => {
+router.post('/', authenticateToken, CAN_WRITE, async (req, res) => {
   const { errors, data } = validateInput(req.body, { partial: false });
   if (errors.length) return res.status(400).json({ error: { message: errors.join(' '), code: 'VALIDATION' } });
   try {
@@ -156,7 +159,7 @@ router.post('/', authenticateToken, requireRole(...WRITE_ROLES), async (req, res
 });
 
 // PUT /api/v2/group-zones/:id — group_id immutable.
-router.put('/:id', authenticateToken, requireRole(...WRITE_ROLES), async (req, res) => {
+router.put('/:id', authenticateToken, CAN_WRITE, async (req, res) => {
   const id = parseStrictId(req.params.id);
   if (id === null) return res.status(400).json({ error: { message: 'Invalid zone id.', code: 'VALIDATION' } });
   const { errors, data } = validateInput(req.body, { partial: true });

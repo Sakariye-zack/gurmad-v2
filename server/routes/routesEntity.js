@@ -1,7 +1,7 @@
 const express = require('express');
 const { pool, logAudit } = require('../db');
-const { resolveScopedZoneId } = require('../lib/zoneScope');
-const { authenticateToken, requireRole } = require('../middleware/auth');
+const { resolveScopedZoneId, isZoneScopedRole } = require('../lib/zoneScope');
+const { authenticateToken, requirePermission } = require('../middleware/auth');
 
 const router = express.Router();
 
@@ -11,8 +11,10 @@ const router = express.Router();
 // file. File is named routesEntity.js (not routes.js) purely to avoid
 // confusion with this directory's own Express-router-file convention; it
 // is mounted at /api/v2/routes.
-const VIEW_ROLES = ['admin', 'gudoomiye', 'zone_accountant', 'collector'];
-const WRITE_ROLES = ['admin', 'gudoomiye'];
+// Gates are permission keys (db.js seeds the former role lists as defaults:
+// routes.view = admin/gudoomiye/zone_accountant/collector, routes.write = admin/gudoomiye).
+const CAN_VIEW = requirePermission('routes.view');
+const CAN_WRITE = requirePermission('routes.write');
 const ZONE_SCOPED_ROLES = ['gudoomiye', 'zone_accountant'];
 const VALID_STATUSES = ['active', 'inactive'];
 const CODE_RE = /^.{1,30}$/;
@@ -33,13 +35,14 @@ async function resolveUserZoneId(user) {
 }
 
 async function assertZoneAccess(user, zoneId) {
-  if (!ZONE_SCOPED_ROLES.includes((user.role || '').toLowerCase())) return true;
+  // Custom roles are always zone-scoped (fail closed), never company-wide.
+  if (!isZoneScopedRole(user, ZONE_SCOPED_ROLES)) return true;
   const myZoneId = await resolveUserZoneId(user);
   return myZoneId !== null && myZoneId === zoneId;
 }
 
 // GET /api/v2/routes — optionally filtered by group_id/status.
-router.get('/', authenticateToken, requireRole(...VIEW_ROLES), async (req, res) => {
+router.get('/', authenticateToken, CAN_VIEW, async (req, res) => {
   try {
     const where = [];
     const params = [];
@@ -90,7 +93,7 @@ router.get('/', authenticateToken, requireRole(...VIEW_ROLES), async (req, res) 
 });
 
 // GET /api/v2/routes/:id
-router.get('/:id', authenticateToken, requireRole(...VIEW_ROLES), async (req, res) => {
+router.get('/:id', authenticateToken, CAN_VIEW, async (req, res) => {
   const id = parseStrictId(req.params.id);
   if (id === null) return res.status(400).json({ error: { message: 'Invalid route id.', code: 'VALIDATION' } });
   try {
@@ -253,7 +256,7 @@ async function cashierError(cashierId, groupZoneId) {
 
 // POST /api/v2/routes — admin, gudoomiye (own zone, resolved via the
 // parent Group).
-router.post('/', authenticateToken, requireRole(...WRITE_ROLES), async (req, res) => {
+router.post('/', authenticateToken, CAN_WRITE, async (req, res) => {
   const { errors, data } = validateRouteInput(req.body, { partial: false });
   if (errors.length) return res.status(400).json({ error: { message: errors.join(' '), code: 'VALIDATION' } });
   try {
@@ -302,7 +305,7 @@ router.post('/', authenticateToken, requireRole(...WRITE_ROLES), async (req, res
 // PUT /api/v2/routes/:id — admin, gudoomiye (own zone). group_id is
 // immutable via this route — moving a Route to a different Group is a
 // materially different, undecided operation, not silently allowed here.
-router.put('/:id', authenticateToken, requireRole(...WRITE_ROLES), async (req, res) => {
+router.put('/:id', authenticateToken, CAN_WRITE, async (req, res) => {
   const id = parseStrictId(req.params.id);
   if (id === null) return res.status(400).json({ error: { message: 'Invalid route id.', code: 'VALIDATION' } });
   const { errors, data } = validateRouteInput(req.body, { partial: true });

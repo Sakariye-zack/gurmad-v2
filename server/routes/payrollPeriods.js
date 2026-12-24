@@ -1,19 +1,23 @@
 const express = require('express');
 const { pool, logAudit } = require('../db');
-const { authenticateToken, requireRole } = require('../middleware/auth');
+const { authenticateToken, requireRole, requirePermission } = require('../middleware/auth');
 
 const router = express.Router();
 
 // Phase 1 HR & Payroll — Spec §6/§10. Payroll periods are company-wide;
 // admin controls create/process/finalize.
-const VIEW_ROLES = ['admin', 'gudoomiye', 'zone_accountant', 'head_of_cashiers'];
+// Reads are a permission (payroll.view / payroll_history.view; db.js seeds admin/gudoomiye/
+// zone_accountant/head_of_cashiers as defaults). The period LIFECYCLE writes below (create, process/
+// finalize, generate for ALL employees, delete) stay requireRole('admin'): a payroll period is a
+// company-wide object with no zone, so no zone-scoped (custom) role may ever drive it.
+const CAN_VIEW = requirePermission('payroll.view', 'payroll_history.view');
 
 function parseStrictId(raw) {
   if (!/^\d+$/.test(String(raw ?? ''))) return null;
   return parseInt(raw, 10);
 }
 
-router.get('/', authenticateToken, requireRole(...VIEW_ROLES), async (req, res) => {
+router.get('/', authenticateToken, CAN_VIEW, async (req, res) => {
   try {
     const params = [];
     const filters = [];
@@ -26,7 +30,7 @@ router.get('/', authenticateToken, requireRole(...VIEW_ROLES), async (req, res) 
   }
 });
 
-router.get('/:id', authenticateToken, requireRole(...VIEW_ROLES), async (req, res) => {
+router.get('/:id', authenticateToken, CAN_VIEW, async (req, res) => {
   const id = parseStrictId(req.params.id);
   if (id === null) return res.status(400).json({ error: { message: 'Invalid payroll period id.', code: 'VALIDATION' } });
   try {

@@ -1,7 +1,7 @@
 const express = require('express');
 const { pool, logAudit } = require('../db');
 const { resolveScopedZoneId, NO_ZONE } = require('../lib/zoneScope');
-const { authenticateToken, requireRole } = require('../middleware/auth');
+const { authenticateToken, requirePermission } = require('../middleware/auth');
 const { getExpiringDocuments } = require('../lib/fleetCalculations');
 const {
   annotateFuelRows, fuelTotals, getNextMaintenance, currentRate, toUsd, round, gpsKmPerLiter, dateStr,
@@ -18,8 +18,15 @@ const router = express.Router();
 // reinvented) — current access always resolves against trucks.zone_id
 // live, never zone_snapshot_id (Spec §7).
 const ZONE_SCOPED_ROLES = ['gudoomiye', 'zone_accountant'];
-const VIEW_ROLES = ['admin', 'cashier', 'collector', 'gudoomiye', 'zone_accountant'];
-const CREATE_ROLES = ['admin', 'gudoomiye'];
+// Gates are permission keys (db.js seeds the former role lists as defaults: every *.view / fleet.view =
+// admin/cashier/collector/gudoomiye/zone_accountant; *.write = admin/gudoomiye; confirm_currency = admin).
+const CAN_VIEW_OVERVIEW = requirePermission('fleet.view');
+const CAN_VIEW_MAINT = requirePermission('fleet_maintenance.view');
+const CAN_WRITE_MAINT = requirePermission('fleet_maintenance.write');
+const CAN_VIEW_FUEL = requirePermission('fleet_fuel.view');
+const CAN_WRITE_FUEL = requirePermission('fleet_fuel.write');
+const CAN_CONFIRM_CURRENCY = requirePermission('fleet_fuel.confirm_currency');
+const CAN_VIEW_EXPIRY = requirePermission('fleet_expiry.view');
 const CURRENCIES = ['USD', 'SLSH'];
 const MAINT_STATUSES = ['scheduled', 'in_progress', 'completed'];
 const MAINT_TRANSITIONS = { scheduled: ['in_progress', 'completed'], in_progress: ['completed'], completed: [] };
@@ -176,7 +183,7 @@ async function auditTruckStatus(change, truckId, req, recordId) {
 
 // ---------- Overview (dashboard) ----------
 
-router.get('/overview', authenticateToken, requireRole(...VIEW_ROLES), async (req, res) => {
+router.get('/overview', authenticateToken, CAN_VIEW_OVERVIEW, async (req, res) => {
   try {
     const myZoneId = await resolveUserZoneId(req.user);
     const tz = await getTimezone();
@@ -314,7 +321,7 @@ router.get('/overview', authenticateToken, requireRole(...VIEW_ROLES), async (re
 
 // ---------- Maintenance ----------
 
-router.post('/maintenance', authenticateToken, requireRole(...CREATE_ROLES), async (req, res) => {
+router.post('/maintenance', authenticateToken, CAN_WRITE_MAINT, async (req, res) => {
   const { truck_id, description, next_service_date } = req.body;
   const truckId = parseStrictId(truck_id);
   if (truckId === null) return bad(res, 'truck_id is required.');
@@ -377,7 +384,7 @@ router.post('/maintenance', authenticateToken, requireRole(...CREATE_ROLES), asy
   }
 });
 
-router.get('/maintenance', authenticateToken, requireRole(...VIEW_ROLES), async (req, res) => {
+router.get('/maintenance', authenticateToken, CAN_VIEW_MAINT, async (req, res) => {
   try {
     const myZoneId = await resolveUserZoneId(req.user);
     const params = [];
@@ -436,7 +443,7 @@ async function loadMaintenanceForUser(user, id) {
   return { row: result.rows[0] };
 }
 
-router.get('/maintenance/:id', authenticateToken, requireRole(...VIEW_ROLES), async (req, res) => {
+router.get('/maintenance/:id', authenticateToken, CAN_VIEW_MAINT, async (req, res) => {
   const id = parseStrictId(req.params.id);
   if (id === null) return bad(res, 'Invalid maintenance record id.');
   try {
@@ -453,7 +460,7 @@ router.get('/maintenance/:id', authenticateToken, requireRole(...VIEW_ROLES), as
 // to 'maintenance'), in_progress|scheduled -> completed (truck back to
 // 'active' unless another job is still in progress). Completing a job may
 // also set its final cost/parts/odometer/next service; completed needs cost > 0.
-router.put('/maintenance/:id/status', authenticateToken, requireRole(...CREATE_ROLES), async (req, res) => {
+router.put('/maintenance/:id/status', authenticateToken, CAN_WRITE_MAINT, async (req, res) => {
   const id = parseStrictId(req.params.id);
   if (id === null) return bad(res, 'Invalid maintenance record id.');
   const status = req.body?.status;
@@ -514,7 +521,7 @@ router.put('/maintenance/:id/status', authenticateToken, requireRole(...CREATE_R
 
 // ---------- Receipts (fuel + maintenance) ----------
 
-function receiptRoutes(kind, table, loader) {
+function receiptRoutes(kind, table, loader, { canView, canWrite }) {
   const exists = () => ({ status: 409, message: 'A receipt is already attached to this record. Receipts are evidence and cannot be replaced.', code: 'RECEIPT_EXISTS' });
   // Ownership/scope + "already has a receipt" are checked BEFORE multer
   // writes or the scanner reads anything.
@@ -531,7 +538,7 @@ function receiptRoutes(kind, table, loader) {
       res.status(500).json({ error: { message: 'Failed to save receipt.', code: 'INTERNAL' } });
     }
   };
-  router.post(`/${kind}/:id/receipt`, authenticateToken, requireRole(...CREATE_ROLES), preload, uploads.single(uploads.receiptUpload), async (req, res) => {
+  router.post(`/${kind}/:id/receipt`, authenticateToken, canWrite, preload, uploads.single(uploads.receiptUpload), async (req, res) => {
     const id = req.fleetRecordId;
     if (await uploads.rejectBadFile(req, res, { kindsLabel: RECEIPT_KINDS, label: `${kind}_receipt` })) return;
     try {
@@ -550,7 +557,7 @@ function receiptRoutes(kind, table, loader) {
     }
   });
 
-  router.get(`/${kind}/:id/receipt`, authenticateToken, requireRole(...VIEW_ROLES), async (req, res) => {
+  router.get(`/${kind}/:id/receipt`, authenticateToken, canView, async (req, res) => {
     const id = parseStrictId(req.params.id);
     if (id === null) return bad(res, 'Invalid record id.');
     try {
@@ -566,7 +573,7 @@ function receiptRoutes(kind, table, loader) {
 
 // ---------- Fuel ----------
 
-router.post('/fuel', authenticateToken, requireRole(...CREATE_ROLES), async (req, res) => {
+router.post('/fuel', authenticateToken, CAN_WRITE_FUEL, async (req, res) => {
   const { truck_id, liters, cost, odometer_reading, record_date, notes } = req.body;
   const truckId = parseStrictId(truck_id);
   if (truckId === null) return bad(res, 'truck_id is required.');
@@ -656,7 +663,7 @@ async function queryFuel(req) {
   return { rows };
 }
 
-router.get('/fuel', authenticateToken, requireRole(...VIEW_ROLES), async (req, res) => {
+router.get('/fuel', authenticateToken, CAN_VIEW_FUEL, async (req, res) => {
   try {
     const r = await queryFuel(req);
     if (r.error) return bad(res, r.error);
@@ -666,7 +673,7 @@ router.get('/fuel', authenticateToken, requireRole(...VIEW_ROLES), async (req, r
   }
 });
 
-router.get('/fuel.csv', authenticateToken, requireRole(...VIEW_ROLES), async (req, res) => {
+router.get('/fuel.csv', authenticateToken, CAN_VIEW_FUEL, async (req, res) => {
   try {
     const r = await queryFuel(req);
     if (r.error) return bad(res, r.error);
@@ -699,7 +706,7 @@ async function loadFuelForUser(user, id) {
   return { row: result.rows[0] };
 }
 
-router.get('/fuel/:id', authenticateToken, requireRole(...VIEW_ROLES), async (req, res) => {
+router.get('/fuel/:id', authenticateToken, CAN_VIEW_FUEL, async (req, res) => {
   const id = parseStrictId(req.params.id);
   if (id === null) return bad(res, 'Invalid fuel record id.');
   try {
@@ -779,7 +786,7 @@ function sameFuelValue(k, a, b) {
   return (a ?? null) === (b ?? null);
 }
 
-router.put('/fuel/:id', authenticateToken, requireRole(...CREATE_ROLES), async (req, res) => {
+router.put('/fuel/:id', authenticateToken, CAN_WRITE_FUEL, async (req, res) => {
   const id = parseStrictId(req.params.id);
   if (id === null) return bad(res, 'Invalid fuel record id.');
   const body = req.body || {};
@@ -834,7 +841,7 @@ router.put('/fuel/:id', authenticateToken, requireRole(...CREATE_ROLES), async (
   }
 });
 
-router.get('/fuel/:id/revisions', authenticateToken, requireRole(...VIEW_ROLES), async (req, res) => {
+router.get('/fuel/:id/revisions', authenticateToken, CAN_VIEW_FUEL, async (req, res) => {
   const id = parseStrictId(req.params.id);
   if (id === null) return bad(res, 'Invalid fuel record id.');
   try {
@@ -853,12 +860,15 @@ router.get('/fuel/:id/revisions', authenticateToken, requireRole(...VIEW_ROLES),
 
 // PUT /fleet/fuel/:id/currency — admin only, one-time confirmation of the
 // currency of a legacy row (logged before currency existed). 409 once confirmed.
-router.put('/fuel/:id/currency', authenticateToken, requireRole('admin'), async (req, res) => {
+router.put('/fuel/:id/currency', authenticateToken, CAN_CONFIRM_CURRENCY, async (req, res) => {
   const id = parseStrictId(req.params.id);
   if (id === null) return bad(res, 'Invalid fuel record id.');
   const currency = req.body?.currency;
   if (!CURRENCIES.includes(currency)) return bad(res, 'currency must be USD or SLSH.');
   try {
+    // Admin-only before (company-wide); a non-admin holder of the key is held to its own zone's records.
+    const access = await loadFuelForUser(req.user, id);
+    if (access.error) return bad(res, access.error.message, access.error.status, access.error.code);
     const cur = await pool.query('SELECT id, currency, currency_confirmed FROM truck_fuel_records WHERE id = $1', [id]);
     if (!cur.rows[0]) return bad(res, 'Fuel record not found.', 404, 'NOT_FOUND');
     const upd = await pool.query(
@@ -874,12 +884,12 @@ router.put('/fuel/:id/currency', authenticateToken, requireRole('admin'), async 
   }
 });
 
-receiptRoutes('fuel', 'truck_fuel_records', loadFuelForUser);
-receiptRoutes('maintenance', 'truck_maintenance_records', loadMaintenanceForUser);
+receiptRoutes('fuel', 'truck_fuel_records', loadFuelForUser, { canView: CAN_VIEW_FUEL, canWrite: CAN_WRITE_FUEL });
+receiptRoutes('maintenance', 'truck_maintenance_records', loadMaintenanceForUser, { canView: CAN_VIEW_MAINT, canWrite: CAN_WRITE_MAINT });
 
 // ---------- Expiry ----------
 
-router.get('/expiry', authenticateToken, requireRole(...VIEW_ROLES), async (req, res) => {
+router.get('/expiry', authenticateToken, CAN_VIEW_EXPIRY, async (req, res) => {
   try {
     const myZoneId = await resolveUserZoneId(req.user);
     // ?zone_id narrows WITHIN the caller's already-enforced scope only

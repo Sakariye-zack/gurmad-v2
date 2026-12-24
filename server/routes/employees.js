@@ -1,7 +1,7 @@
 const express = require('express');
 const { pool, logAudit } = require('../db');
-const { resolveScopedZoneId, NO_ZONE } = require('../lib/zoneScope');
-const { authenticateToken, requireRole } = require('../middleware/auth');
+const { resolveScopedZoneId, isZoneScopedRole, NO_ZONE } = require('../lib/zoneScope');
+const { authenticateToken, requirePermission, hasPermission } = require('../middleware/auth');
 // Phase 1 HR & Payroll — the ONE permitted additive change to this
 // CLOSED/FROZEN file (GET /:id/effective-status only). No existing
 // route, schema, or write behavior below this import is touched.
@@ -22,8 +22,10 @@ const VALID_STATUSES = ['active', 'on_leave', 'suspended', 'archived'];
 // Accountant only — cashier/collector must not browse the staff directory.
 // A materially narrower list than Customers/Zones (both viewable by any
 // staff role) — deliberate, per your explicit decision.
-const VIEW_ROLES = ['admin', 'gudoomiye', 'zone_accountant'];
-const WRITE_ROLES = ['admin', 'gudoomiye'];
+// Gates are permission keys (seeded in db.js with the former role lists as defaults:
+// employees.view = admin/gudoomiye/zone_accountant, employees.write = admin/gudoomiye).
+const CAN_VIEW = requirePermission('employees.view');
+const CAN_WRITE = requirePermission('employees.write');
 const ZONE_SCOPED_ROLES = ['gudoomiye', 'zone_accountant'];
 
 // Fields available to every viewer role. Salary is included for
@@ -187,12 +189,13 @@ function validateEmployeeInput(body, { partial = false } = {}) {
 }
 
 async function assertZoneWritable(user, zoneId) {
-  if (!ZONE_SCOPED_ROLES.includes((user.role || '').toLowerCase())) return true;
+  // Custom roles are always zone-scoped (fail closed), never company-wide.
+  if (!isZoneScopedRole(user, ZONE_SCOPED_ROLES)) return true;
   const myZoneId = await resolveUserZoneId(user);
   return myZoneId !== null && myZoneId === zoneId;
 }
 
-router.get('/', authenticateToken, requireRole(...VIEW_ROLES), async (req, res) => {
+router.get('/', authenticateToken, CAN_VIEW, async (req, res) => {
   try {
     const myZoneId = await resolveUserZoneId(req.user);
     const where = [];
@@ -270,7 +273,7 @@ router.get('/me', authenticateToken, async (req, res) => {
   }
 });
 
-router.get('/:id', authenticateToken, requireRole(...VIEW_ROLES), async (req, res) => {
+router.get('/:id', authenticateToken, CAN_VIEW, async (req, res) => {
   const id = parseStrictId(req.params.id);
   if (id === null) return res.status(400).json({ error: { message: 'Invalid employee id.', code: 'VALIDATION' } });
   try {
@@ -316,8 +319,7 @@ router.get('/:id/effective-status', authenticateToken, async (req, res) => {
     if (empRes.rows.length === 0) return res.status(404).json({ error: { message: 'Employee not found.', code: 'NOT_FOUND' } });
     const employee = empRes.rows[0];
 
-    const role = (req.user.role || '').toLowerCase();
-    const isStaffViewer = VIEW_ROLES.includes(role);
+    const isStaffViewer = hasPermission(req.user, 'employees.view');
     let authorized = false;
     if (isStaffViewer) {
       const myZoneId = await resolveUserZoneId(req.user);
@@ -335,7 +337,7 @@ router.get('/:id/effective-status', authenticateToken, async (req, res) => {
   }
 });
 
-router.post('/', authenticateToken, requireRole(...WRITE_ROLES), async (req, res) => {
+router.post('/', authenticateToken, CAN_WRITE, async (req, res) => {
   const { errors, data } = validateEmployeeInput(req.body, { partial: false });
   if (errors.length) return res.status(400).json({ error: { message: errors.join(' '), code: 'VALIDATION' } });
 
@@ -368,7 +370,7 @@ router.post('/', authenticateToken, requireRole(...WRITE_ROLES), async (req, res
   }
 });
 
-router.put('/:id', authenticateToken, requireRole(...WRITE_ROLES), async (req, res) => {
+router.put('/:id', authenticateToken, CAN_WRITE, async (req, res) => {
   const id = parseStrictId(req.params.id);
   if (id === null) return res.status(400).json({ error: { message: 'Invalid employee id.', code: 'VALIDATION' } });
 
@@ -418,7 +420,7 @@ router.put('/:id', authenticateToken, requireRole(...WRITE_ROLES), async (req, r
   }
 });
 
-router.put('/:id/status', authenticateToken, requireRole(...WRITE_ROLES), async (req, res) => {
+router.put('/:id/status', authenticateToken, CAN_WRITE, async (req, res) => {
   const id = parseStrictId(req.params.id);
   if (id === null) return res.status(400).json({ error: { message: 'Invalid employee id.', code: 'VALIDATION' } });
   const status = req.body?.status;
@@ -450,7 +452,7 @@ router.put('/:id/status', authenticateToken, requireRole(...WRITE_ROLES), async 
 // isolated authorization mechanism for the Reschedule operation, not a
 // global RBAC/permission-catalog migration. Admin-only to grant; the
 // permission itself is checked in routes/batches.js's reschedule route.
-router.put('/:id/reschedule-permission', authenticateToken, requireRole('admin'), async (req, res) => {
+router.put('/:id/reschedule-permission', authenticateToken, requirePermission('employees.reschedule_perm'), async (req, res) => {
   const id = parseStrictId(req.params.id);
   if (id === null) return res.status(400).json({ error: { message: 'Invalid employee id.', code: 'VALIDATION' } });
   const canCrossZone = req.body?.can_reschedule_cross_zone;
@@ -458,13 +460,17 @@ router.put('/:id/reschedule-permission', authenticateToken, requireRole('admin')
     return res.status(400).json({ error: { message: 'can_reschedule_cross_zone must be a boolean.', code: 'VALIDATION' } });
   }
   try {
-    const existing = await pool.query('SELECT id, can_reschedule_cross_zone FROM employees WHERE id = $1', [id]);
+    const existing = await pool.query('SELECT id, zone_id, can_reschedule_cross_zone FROM employees WHERE id = $1', [id]);
     if (existing.rows.length === 0) return res.status(404).json({ error: { message: 'Employee not found.', code: 'NOT_FOUND' } });
+    // Admin-only before; a non-admin holder of the key may only act on employees of its own zone.
+    if (!(await assertZoneWritable(req.user, existing.rows[0].zone_id))) {
+      return res.status(404).json({ error: { message: 'Employee not found.', code: 'NOT_FOUND' } });
+    }
     const result = await pool.query(
       `UPDATE employees SET can_reschedule_cross_zone = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2 RETURNING id, can_reschedule_cross_zone`,
       [canCrossZone, id]
     );
-    await logAudit({ actorId: req.user.id, actorUsername: req.user.username, action: 'employee.reschedule_permission_change', entityType: 'employee', entityId: id, before: existing.rows[0], after: result.rows[0] });
+    await logAudit({ actorId: req.user.id, actorUsername: req.user.username, action: 'employee.reschedule_permission_change', entityType: 'employee', entityId: id, before: { id, can_reschedule_cross_zone: existing.rows[0].can_reschedule_cross_zone }, after: result.rows[0] });
     res.json({ data: result.rows[0] });
   } catch (err) {
     res.status(500).json({ error: { message: 'Failed to update reschedule permission.', code: 'INTERNAL' } });

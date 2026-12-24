@@ -1,7 +1,7 @@
 const express = require('express');
 const { pool, logAudit } = require('../db');
 const { resolveScopedZoneId } = require('../lib/zoneScope');
-const { authenticateToken, requireRole } = require('../middleware/auth');
+const { authenticateToken, requirePermission } = require('../middleware/auth');
 const { resolveEmployeeIdForRequestUser } = require('../lib/hrCalculations');
 
 const router = express.Router();
@@ -9,8 +9,10 @@ const router = express.Router();
 // Phase 1 HR & Payroll — Spec §3/§13. Same zone-scope pattern as every
 // other V2 module.
 const ZONE_SCOPED_ROLES = ['gudoomiye', 'zone_accountant'];
-const VIEW_ROLES = ['admin', 'gudoomiye', 'zone_accountant'];
-const WRITE_ROLES = ['admin', 'gudoomiye'];
+// Gates are permission keys (db.js seeds the former role lists as defaults:
+// attendance.view = admin/gudoomiye/zone_accountant, attendance.write = admin/gudoomiye).
+const CAN_VIEW = requirePermission('attendance.view');
+const CAN_WRITE = requirePermission('attendance.write');
 const VALID_STATUSES = ['present', 'absent', 'late', 'on_leave', 'half_day'];
 
 function parseStrictId(raw) {
@@ -37,7 +39,7 @@ async function assertEmployeeInScope(user, employeeId) {
 }
 
 // GET / — list, zone-scoped, filterable. Spec §19.
-router.get('/', authenticateToken, requireRole(...VIEW_ROLES), async (req, res) => {
+router.get('/', authenticateToken, CAN_VIEW, async (req, res) => {
   try {
     const myZoneId = await resolveUserZoneId(req.user);
     // Latest row per (employee_id, attendance_date) via DISTINCT ON —
@@ -86,7 +88,7 @@ router.get('/me', authenticateToken, async (req, res) => {
 });
 
 // POST / — mark attendance. Spec §3.
-router.post('/', authenticateToken, requireRole(...WRITE_ROLES), async (req, res) => {
+router.post('/', authenticateToken, CAN_WRITE, async (req, res) => {
   const { employee_id, attendance_date, status, clock_in, clock_out, notes } = req.body;
   const empId = parseStrictId(employee_id);
   if (empId === null) return res.status(400).json({ error: { message: 'employee_id is required.', code: 'VALIDATION' } });
@@ -112,7 +114,7 @@ router.post('/', authenticateToken, requireRole(...WRITE_ROLES), async (req, res
 });
 
 // POST /:id/correct — creates a new row, original untouched. Spec §3/§5.
-router.post('/:id/correct', authenticateToken, requireRole(...WRITE_ROLES), async (req, res) => {
+router.post('/:id/correct', authenticateToken, CAN_WRITE, async (req, res) => {
   const id = parseStrictId(req.params.id);
   if (id === null) return res.status(400).json({ error: { message: 'Invalid attendance id.', code: 'VALIDATION' } });
   const { status, clock_in, clock_out, notes, correction_reason } = req.body;

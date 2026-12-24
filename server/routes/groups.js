@@ -1,7 +1,7 @@
 const express = require('express');
 const { pool, logAudit } = require('../db');
-const { resolveScopedZoneId } = require('../lib/zoneScope');
-const { authenticateToken, requireRole } = require('../middleware/auth');
+const { resolveScopedZoneId, isZoneScopedRole } = require('../lib/zoneScope');
+const { authenticateToken, requirePermission } = require('../middleware/auth');
 
 const router = express.Router();
 
@@ -10,8 +10,10 @@ const router = express.Router();
 // created (Locked Decision, §17) — Admin/Gudoomiye write (own zone for
 // Gudoomiye), Zone Accountant/Collector read-only, matching every other
 // V2 module's existing pattern exactly.
-const VIEW_ROLES = ['admin', 'gudoomiye', 'zone_accountant', 'collector'];
-const WRITE_ROLES = ['admin', 'gudoomiye'];
+// Gates are permission keys (db.js seeds the former role lists as defaults:
+// groups.view = admin/gudoomiye/zone_accountant/collector, groups.write = admin/gudoomiye).
+const CAN_VIEW = requirePermission('groups.view');
+const CAN_WRITE = requirePermission('groups.write');
 const ZONE_SCOPED_ROLES = ['gudoomiye', 'zone_accountant'];
 const VALID_STATUSES = ['active', 'inactive'];
 const VALID_TYPE_FILTERS = ['all', 'residential', 'commercial'];
@@ -39,7 +41,8 @@ async function resolveUserZoneId(user) {
 }
 
 async function assertZoneAccess(user, zoneId) {
-  if (!ZONE_SCOPED_ROLES.includes((user.role || '').toLowerCase())) return true;
+  // Custom roles are always zone-scoped (fail closed), never company-wide.
+  if (!isZoneScopedRole(user, ZONE_SCOPED_ROLES)) return true;
   const myZoneId = await resolveUserZoneId(user);
   return myZoneId !== null && myZoneId === zoneId;
 }
@@ -49,7 +52,7 @@ async function assertZoneAccess(user, zoneId) {
 // GET /api/v2/groups — Spec §16. Zone-scoped for gudoomiye/zone_accountant,
 // same server-side re-check pattern as every other V2 list endpoint (closes
 // the IDOR class of finding the same way Customers/Batches already do).
-router.get('/', authenticateToken, requireRole(...VIEW_ROLES), async (req, res) => {
+router.get('/', authenticateToken, CAN_VIEW, async (req, res) => {
   try {
     const myZoneId = await resolveUserZoneId(req.user);
     const where = [];
@@ -121,7 +124,7 @@ router.get('/', authenticateToken, requireRole(...VIEW_ROLES), async (req, res) 
 
 // GET /api/v2/groups/summary — counts for the Groups list summary cards
 // (read-only). Same zone scoping and filters as the list.
-router.get('/summary', authenticateToken, requireRole(...VIEW_ROLES), async (req, res) => {
+router.get('/summary', authenticateToken, CAN_VIEW, async (req, res) => {
   try {
     const myZoneId = await resolveUserZoneId(req.user);
     const where = [];
@@ -161,7 +164,7 @@ router.get('/summary', authenticateToken, requireRole(...VIEW_ROLES), async (req
 });
 
 // GET /api/v2/groups/:id — Spec §8 (Group Detail Page).
-router.get('/:id', authenticateToken, requireRole(...VIEW_ROLES), async (req, res) => {
+router.get('/:id', authenticateToken, CAN_VIEW, async (req, res) => {
   const id = parseStrictId(req.params.id);
   if (id === null) return res.status(400).json({ error: { message: 'Invalid group id.', code: 'VALIDATION' } });
   try {
@@ -216,7 +219,7 @@ router.get('/:id', authenticateToken, requireRole(...VIEW_ROLES), async (req, re
 
 // GET /api/v2/groups/:id/customers — paginated customer list for the Group
 // Detail page (Spec §8), filterable by status/customer_type/route_id.
-router.get('/:id/customers', authenticateToken, requireRole(...VIEW_ROLES), async (req, res) => {
+router.get('/:id/customers', authenticateToken, CAN_VIEW, async (req, res) => {
   const id = parseStrictId(req.params.id);
   if (id === null) return res.status(400).json({ error: { message: 'Invalid group id.', code: 'VALIDATION' } });
   try {
@@ -258,7 +261,7 @@ router.get('/:id/customers', authenticateToken, requireRole(...VIEW_ROLES), asyn
 // The filter is a selection-narrowing convenience ONLY — it does not itself
 // authorize anything; DR-7 is independently re-checked at actual batch
 // creation time in routes/batches.js regardless of what this preview shows.
-router.get('/:id/eligible-customers', authenticateToken, requireRole(...VIEW_ROLES), async (req, res) => {
+router.get('/:id/eligible-customers', authenticateToken, CAN_VIEW, async (req, res) => {
   const id = parseStrictId(req.params.id);
   if (id === null) return res.status(400).json({ error: { message: 'Invalid group id.', code: 'VALIDATION' } });
   const filter = req.query.customer_type_filter || 'all';
@@ -391,7 +394,7 @@ async function leaderError(leaderId, districtId) {
 // POST /api/v2/groups — admin, gudoomiye (own zone). No fixed cap on Group
 // count per Zone (Locked Decision #1 / Hierarchy — "31+ groups, no
 // hardcoded maximum"): this is a real, unbounded table, not an enum.
-router.post('/', authenticateToken, requireRole(...WRITE_ROLES), async (req, res) => {
+router.post('/', authenticateToken, CAN_WRITE, async (req, res) => {
   const { errors, data } = validateGroupInput(req.body, { partial: false });
   if (errors.length) return res.status(400).json({ error: { message: errors.join(' '), code: 'VALIDATION' } });
   if (!(await assertZoneAccess(req.user, data.zone_id))) {
@@ -425,7 +428,7 @@ router.post('/', authenticateToken, requireRole(...WRITE_ROLES), async (req, res
 // immutable via this route (not accepted) — moving a Group to a different
 // Zone is a materially different, undecided operation (Discovery §26 non-
 // blocking item on renaming/lifecycle), not silently allowed here.
-router.put('/:id', authenticateToken, requireRole(...WRITE_ROLES), async (req, res) => {
+router.put('/:id', authenticateToken, CAN_WRITE, async (req, res) => {
   const id = parseStrictId(req.params.id);
   if (id === null) return res.status(400).json({ error: { message: 'Invalid group id.', code: 'VALIDATION' } });
   const { errors, data } = validateGroupInput(req.body, { partial: true });

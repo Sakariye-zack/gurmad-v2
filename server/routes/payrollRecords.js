@@ -1,7 +1,7 @@
 const express = require('express');
 const { pool, logAudit } = require('../db');
 const { resolveScopedZoneId } = require('../lib/zoneScope');
-const { authenticateToken, requireRole } = require('../middleware/auth');
+const { authenticateToken, requirePermission } = require('../middleware/auth');
 const { resolveEmployeeIdForRequestUser } = require('../lib/hrCalculations');
 
 const router = express.Router();
@@ -10,8 +10,13 @@ const router = express.Router();
 // reversal. Payroll is its own financial domain — never a customer
 // invoice/payment/debt/cashout variant.
 const ZONE_SCOPED_ROLES = ['gudoomiye', 'zone_accountant'];
-const VIEW_ROLES = ['admin', 'gudoomiye', 'zone_accountant', 'head_of_cashiers'];
-const SETTLE_ROLES = ['admin', 'head_of_cashiers'];
+// Gates are permission keys (db.js seeds the former role lists as defaults: payroll.view /
+// payroll_history.view = admin/gudoomiye/zone_accountant/head_of_cashiers, payroll.settle =
+// admin/head_of_cashiers, payroll.manage_items and payroll.reverse = admin).
+const CAN_VIEW = requirePermission('payroll.view', 'payroll_history.view');
+const CAN_SETTLE = requirePermission('payroll.settle');
+const CAN_MANAGE_ITEMS = requirePermission('payroll.manage_items');
+const CAN_REVERSE = requirePermission('payroll.reverse');
 const IMMUTABLE_STATUSES = ['finalized', 'paid', 'reversed'];
 
 function parseStrictId(raw) {
@@ -27,7 +32,7 @@ async function resolveUserZoneId(user) {
 }
 
 // GET / — list, zone-scoped via the record's own zone_snapshot_id.
-router.get('/', authenticateToken, requireRole(...VIEW_ROLES), async (req, res) => {
+router.get('/', authenticateToken, CAN_VIEW, async (req, res) => {
   try {
     const myZoneId = await resolveUserZoneId(req.user);
     const role = (req.user.role || '').toLowerCase();
@@ -77,6 +82,13 @@ router.get('/me', authenticateToken, async (req, res) => {
   }
 });
 
+// Write paths: the record must be in the caller's zone (a company-wide role passes; a zone-scoped
+// role, including any custom role, only its own zone's records; no resolvable zone -> refused).
+async function recordInScope(user, record) {
+  const myZoneId = await resolveUserZoneId(user);
+  return myZoneId === null || record.zone_snapshot_id === myZoneId;
+}
+
 async function loadRecordWithAccessCheck(req, res, id) {
   const recRes = await pool.query('SELECT * FROM payroll_records WHERE id = $1', [id]);
   if (recRes.rows.length === 0) { res.status(404).json({ error: { message: 'Payroll record not found.', code: 'NOT_FOUND' } }); return null; }
@@ -90,7 +102,7 @@ async function loadRecordWithAccessCheck(req, res, id) {
 }
 
 // GET /:id — full structured payslip view. Spec §16.
-router.get('/:id', authenticateToken, requireRole(...VIEW_ROLES), async (req, res) => {
+router.get('/:id', authenticateToken, CAN_VIEW, async (req, res) => {
   const id = parseStrictId(req.params.id);
   if (id === null) return res.status(400).json({ error: { message: 'Invalid payroll record id.', code: 'VALIDATION' } });
   try {
@@ -107,7 +119,7 @@ router.get('/:id', authenticateToken, requireRole(...VIEW_ROLES), async (req, re
 
 // POST /:id/items — earning/deduction line item, incl. cashout-shortage
 // linkage. Spec §11/§12. Admin only (payroll processing role).
-router.post('/:id/items', authenticateToken, requireRole('admin'), async (req, res) => {
+router.post('/:id/items', authenticateToken, CAN_MANAGE_ITEMS, async (req, res) => {
   const id = parseStrictId(req.params.id);
   if (id === null) return res.status(400).json({ error: { message: 'Invalid payroll record id.', code: 'VALIDATION' } });
   const { item_type, amount, description, source_type, source_id } = req.body;
@@ -145,6 +157,10 @@ router.post('/:id/items', authenticateToken, requireRole('admin'), async (req, r
       return res.status(404).json({ error: { message: 'Payroll record not found.', code: 'NOT_FOUND' } });
     }
     const record = recRes.rows[0];
+    if (!(await recordInScope(req.user, record))) {
+      await client.query('ROLLBACK');
+      return res.status(403).json({ error: { message: 'You do not have access to this payroll record.', code: 'FORBIDDEN' } });
+    }
     if (IMMUTABLE_STATUSES.includes(record.status)) {
       await client.query('ROLLBACK');
       return res.status(409).json({ error: { message: `Payroll record is ${record.status} and cannot be modified.`, code: 'CONFLICT' } });
@@ -194,7 +210,7 @@ router.post('/:id/items', authenticateToken, requireRole('admin'), async (req, r
 });
 
 // DELETE /:id/items/:itemId — open/processing only. Spec §11.
-router.delete('/:id/items/:itemId', authenticateToken, requireRole('admin'), async (req, res) => {
+router.delete('/:id/items/:itemId', authenticateToken, CAN_MANAGE_ITEMS, async (req, res) => {
   const id = parseStrictId(req.params.id);
   const itemId = parseStrictId(req.params.itemId);
   if (id === null || itemId === null) return res.status(400).json({ error: { message: 'Invalid id.', code: 'VALIDATION' } });
@@ -208,6 +224,10 @@ router.delete('/:id/items/:itemId', authenticateToken, requireRole('admin'), asy
       return res.status(404).json({ error: { message: 'Payroll record not found.', code: 'NOT_FOUND' } });
     }
     const record = recRes.rows[0];
+    if (!(await recordInScope(req.user, record))) {
+      await client.query('ROLLBACK');
+      return res.status(403).json({ error: { message: 'You do not have access to this payroll record.', code: 'FORBIDDEN' } });
+    }
     if (IMMUTABLE_STATUSES.includes(record.status)) {
       await client.query('ROLLBACK');
       return res.status(409).json({ error: { message: `Payroll record is ${record.status} and cannot be modified.`, code: 'CONFLICT' } });
@@ -242,7 +262,7 @@ router.delete('/:id/items/:itemId', authenticateToken, requireRole('admin'), asy
 });
 
 // POST /:id/settle — Spec §14. Admin + Head of Cashiers.
-router.post('/:id/settle', authenticateToken, requireRole(...SETTLE_ROLES), async (req, res) => {
+router.post('/:id/settle', authenticateToken, CAN_SETTLE, async (req, res) => {
   const id = parseStrictId(req.params.id);
   if (id === null) return res.status(400).json({ error: { message: 'Invalid payroll record id.', code: 'VALIDATION' } });
   const { method, provider, reference } = req.body;
@@ -257,6 +277,10 @@ router.post('/:id/settle', authenticateToken, requireRole(...SETTLE_ROLES), asyn
       return res.status(404).json({ error: { message: 'Payroll record not found.', code: 'NOT_FOUND' } });
     }
     const record = recRes.rows[0];
+    if (!(await recordInScope(req.user, record))) {
+      await client.query('ROLLBACK');
+      return res.status(403).json({ error: { message: 'You do not have access to this payroll record.', code: 'FORBIDDEN' } });
+    }
     if (record.status !== 'finalized') {
       await client.query('ROLLBACK');
       return res.status(409).json({ error: { message: 'Only a finalized payroll record may be settled.', code: 'CONFLICT' } });
@@ -302,7 +326,7 @@ router.post('/:id/settle', authenticateToken, requireRole(...SETTLE_ROLES), asyn
 });
 
 // POST /:id/reverse — Spec §13. Admin only. finalized (not paid) only.
-router.post('/:id/reverse', authenticateToken, requireRole('admin'), async (req, res) => {
+router.post('/:id/reverse', authenticateToken, CAN_REVERSE, async (req, res) => {
   const id = parseStrictId(req.params.id);
   if (id === null) return res.status(400).json({ error: { message: 'Invalid payroll record id.', code: 'VALIDATION' } });
   const reason = (req.body?.reason || '').trim();
@@ -317,6 +341,10 @@ router.post('/:id/reverse', authenticateToken, requireRole('admin'), async (req,
       return res.status(404).json({ error: { message: 'Payroll record not found.', code: 'NOT_FOUND' } });
     }
     const record = recRes.rows[0];
+    if (!(await recordInScope(req.user, record))) {
+      await client.query('ROLLBACK');
+      return res.status(403).json({ error: { message: 'You do not have access to this payroll record.', code: 'FORBIDDEN' } });
+    }
     if (record.status !== 'finalized') {
       await client.query('ROLLBACK');
       return res.status(409).json({ error: { message: 'Only a finalized (not yet paid) payroll record may be reversed.', code: 'CONFLICT' } });
