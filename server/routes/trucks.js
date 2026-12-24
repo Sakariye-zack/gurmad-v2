@@ -1,7 +1,7 @@
 const express = require('express');
 const { pool, logAudit } = require('../db');
-const { resolveScopedZoneId, NO_ZONE } = require('../lib/zoneScope');
-const { authenticateToken, requireRole } = require('../middleware/auth');
+const { resolveScopedZoneId, isZoneScopedRole, NO_ZONE } = require('../lib/zoneScope');
+const { authenticateToken, requirePermission } = require('../middleware/auth');
 const uploads = require('../lib/fleetUploads');
 const { getTimezone, localParts } = require('../lib/autoBilling');
 const { annotateFuelRows, fuelTotals, getNextMaintenance, currentRate, toUsd, round } = require('../lib/fleetInsights');
@@ -13,8 +13,10 @@ const VALID_STATUSES = ['active', 'maintenance', 'inactive', 'retired'];
 // OD-4: broad operational read access (truck data isn't HR-sensitive the
 // way Employees was) — but zone-scoped for gudoomiye/zone_accountant, and
 // writes stay admin/gudoomiye only, same pattern as every prior module.
-const VIEW_ROLES = ['admin', 'cashier', 'collector', 'gudoomiye', 'zone_accountant'];
-const WRITE_ROLES = ['admin', 'gudoomiye'];
+// Gates are permission keys (db.js seeds the former role lists as defaults:
+// trucks.view = admin/cashier/collector/gudoomiye/zone_accountant, trucks.write = admin/gudoomiye).
+const CAN_VIEW = requirePermission('trucks.view');
+const CAN_WRITE = requirePermission('trucks.write');
 const ZONE_SCOPED_ROLES = ['gudoomiye', 'zone_accountant'];
 
 function parseStrictId(raw) {
@@ -30,7 +32,8 @@ async function resolveUserZoneId(user) {
 }
 
 async function assertZoneWritable(user, zoneId) {
-  if (!ZONE_SCOPED_ROLES.includes((user.role || '').toLowerCase())) return true;
+  // Custom roles are always zone-scoped (fail closed), never company-wide.
+  if (!isZoneScopedRole(user, ZONE_SCOPED_ROLES)) return true;
   const myZoneId = await resolveUserZoneId(user);
   return myZoneId !== null && myZoneId === zoneId;
 }
@@ -119,7 +122,7 @@ function validateTruckInput(body, { partial = false } = {}) {
   return { errors, data: out };
 }
 
-router.get('/', authenticateToken, requireRole(...VIEW_ROLES), async (req, res) => {
+router.get('/', authenticateToken, CAN_VIEW, async (req, res) => {
   try {
     const myZoneId = await resolveUserZoneId(req.user);
     const where = [];
@@ -190,7 +193,7 @@ router.get('/', authenticateToken, requireRole(...VIEW_ROLES), async (req, res) 
   }
 });
 
-router.get('/:id', authenticateToken, requireRole(...VIEW_ROLES), async (req, res) => {
+router.get('/:id', authenticateToken, CAN_VIEW, async (req, res) => {
   const id = parseStrictId(req.params.id);
   if (id === null) return res.status(400).json({ error: { message: 'Invalid truck id.', code: 'VALIDATION' } });
   try {
@@ -215,7 +218,7 @@ router.get('/:id', authenticateToken, requireRole(...VIEW_ROLES), async (req, re
   }
 });
 
-router.post('/', authenticateToken, requireRole(...WRITE_ROLES), async (req, res) => {
+router.post('/', authenticateToken, CAN_WRITE, async (req, res) => {
   const { errors, data } = validateTruckInput(req.body, { partial: false });
   if (errors.length) return res.status(400).json({ error: { message: errors.join(' '), code: 'VALIDATION' } });
 
@@ -258,7 +261,7 @@ router.post('/', authenticateToken, requireRole(...WRITE_ROLES), async (req, res
   }
 });
 
-router.put('/:id', authenticateToken, requireRole(...WRITE_ROLES), async (req, res) => {
+router.put('/:id', authenticateToken, CAN_WRITE, async (req, res) => {
   const id = parseStrictId(req.params.id);
   if (id === null) return res.status(400).json({ error: { message: 'Invalid truck id.', code: 'VALIDATION' } });
 
@@ -357,7 +360,7 @@ router.put('/:id', authenticateToken, requireRole(...WRITE_ROLES), async (req, r
 // explicitly disallowed. If a retired truck ever needs to return to
 // service, that is a new, separate business decision to be made in the
 // future — not something this endpoint permits today.
-router.put('/:id/status', authenticateToken, requireRole(...WRITE_ROLES), async (req, res) => {
+router.put('/:id/status', authenticateToken, CAN_WRITE, async (req, res) => {
   const id = parseStrictId(req.params.id);
   if (id === null) return res.status(400).json({ error: { message: 'Invalid truck id.', code: 'VALIDATION' } });
   const status = req.body?.status;
@@ -415,7 +418,7 @@ async function loadViewableTruck(req, res) {
 const DOCUMENT_COLUMNS = { insurance: 'insurance_expiry', registration: 'registration_expiry', road_tax: 'road_tax_expiry' };
 
 // PUT /trucks/:id/renew {document, new_expiry} — records a renewed document.
-router.put('/:id/renew', authenticateToken, requireRole(...WRITE_ROLES), async (req, res) => {
+router.put('/:id/renew', authenticateToken, CAN_WRITE, async (req, res) => {
   const id = parseStrictId(req.params.id);
   if (id === null) return bad(res, 'Invalid truck id.');
   const col = DOCUMENT_COLUMNS[req.body?.document];
@@ -455,7 +458,7 @@ async function preloadWritableTruck(req, res, next) {
 }
 
 // A replaced photo's file is kept on disk (never deleted); both paths are audited.
-router.post('/:id/photo', authenticateToken, requireRole(...WRITE_ROLES), preloadWritableTruck, uploads.single(uploads.photoUpload), async (req, res) => {
+router.post('/:id/photo', authenticateToken, CAN_WRITE, preloadWritableTruck, uploads.single(uploads.photoUpload), async (req, res) => {
   const id = req.truckId;
   if (await uploads.rejectBadFile(req, res, { kindsLabel: 'JPEG, PNG or WEBP', label: 'truck_photo' })) return;
   try {
@@ -471,7 +474,7 @@ router.post('/:id/photo', authenticateToken, requireRole(...WRITE_ROLES), preloa
   }
 });
 
-router.get('/:id/photo', authenticateToken, requireRole(...VIEW_ROLES), async (req, res) => {
+router.get('/:id/photo', authenticateToken, CAN_VIEW, async (req, res) => {
   try {
     const truck = await loadViewableTruck(req, res);
     if (!truck) return;
@@ -484,7 +487,7 @@ router.get('/:id/photo', authenticateToken, requireRole(...VIEW_ROLES), async (r
 
 // GET /trucks/:id/trips?days=30 — GPS km per company-local day
 // (truck_daily_distance, materialised hourly by lib/fleetMonitor.js).
-router.get('/:id/trips', authenticateToken, requireRole(...VIEW_ROLES), async (req, res) => {
+router.get('/:id/trips', authenticateToken, CAN_VIEW, async (req, res) => {
   const days = req.query.days === undefined ? 30 : parseInt(req.query.days, 10);
   if (!Number.isInteger(days) || days < 1 || days > 90) return bad(res, 'days must be between 1 and 90.');
   try {
@@ -503,7 +506,7 @@ router.get('/:id/trips', authenticateToken, requireRole(...VIEW_ROLES), async (r
   }
 });
 
-router.get('/:id/assignments', authenticateToken, requireRole(...VIEW_ROLES), async (req, res) => {
+router.get('/:id/assignments', authenticateToken, CAN_VIEW, async (req, res) => {
   try {
     const truck = await loadViewableTruck(req, res);
     if (!truck) return;
@@ -523,7 +526,7 @@ router.get('/:id/assignments', authenticateToken, requireRole(...VIEW_ROLES), as
 
 // GET /trucks/:id/summary — this month's KPIs, last 6 months fuel vs
 // maintenance (USD-equivalent), next maintenance, batches served (30 days).
-router.get('/:id/summary', authenticateToken, requireRole(...VIEW_ROLES), async (req, res) => {
+router.get('/:id/summary', authenticateToken, CAN_VIEW, async (req, res) => {
   try {
     const truck = await loadViewableTruck(req, res);
     if (!truck) return;

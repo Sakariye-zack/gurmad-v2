@@ -1,14 +1,17 @@
 const express = require('express');
 const { pool, logAudit } = require('../db');
 const { resolveScopedZoneId } = require('../lib/zoneScope');
-const { authenticateToken, requireRole } = require('../middleware/auth');
+const { authenticateToken, requirePermission, hasPermission } = require('../middleware/auth');
 const { resolveEmployeeIdForRequestUser } = require('../lib/hrCalculations');
 
 const router = express.Router();
 
 const ZONE_SCOPED_ROLES = ['gudoomiye', 'zone_accountant'];
-const VIEW_ROLES = ['admin', 'gudoomiye', 'zone_accountant'];
-const APPROVE_ROLES = ['admin', 'gudoomiye'];
+// Gates are permission keys (db.js seeds the former role lists as defaults:
+// leave_requests.view = admin/gudoomiye/zone_accountant; .create and .approve = admin/gudoomiye).
+const CAN_VIEW = requirePermission('leave_requests.view');
+const CAN_CREATE = requirePermission('leave_requests.create');
+const CAN_APPROVE = requirePermission('leave_requests.approve');
 
 function parseStrictId(raw) {
   if (!/^\d+$/.test(String(raw ?? ''))) return null;
@@ -31,7 +34,7 @@ async function assertEmployeeInScope(user, employeeId, client = pool) {
 }
 
 // GET / — list, zone-scoped. Spec §19/§13.
-router.get('/', authenticateToken, requireRole(...VIEW_ROLES), async (req, res) => {
+router.get('/', authenticateToken, CAN_VIEW, async (req, res) => {
   try {
     const myZoneId = await resolveUserZoneId(req.user);
     const params = [];
@@ -114,7 +117,7 @@ async function createLeaveRequest({ employeeId, leaveTypeId, startDate, endDate,
 }
 
 // POST / — staff creating on behalf of an employee (admin/gudoomiye).
-router.post('/', authenticateToken, requireRole(...APPROVE_ROLES), async (req, res) => {
+router.post('/', authenticateToken, CAN_CREATE, async (req, res) => {
   const { employee_id, leave_type_id, start_date, end_date, reason } = req.body;
   const empId = parseStrictId(employee_id);
   const typeId = parseStrictId(leave_type_id);
@@ -156,7 +159,7 @@ router.post('/me', authenticateToken, async (req, res) => {
 });
 
 // PUT /:id/status — approve/reject. Spec §4.
-router.put('/:id/status', authenticateToken, requireRole(...APPROVE_ROLES), async (req, res) => {
+router.put('/:id/status', authenticateToken, CAN_APPROVE, async (req, res) => {
   const id = parseStrictId(req.params.id);
   if (id === null) return res.status(400).json({ error: { message: 'Invalid leave request id.', code: 'VALIDATION' } });
   const { status } = req.body;
@@ -203,8 +206,9 @@ router.put('/:id/cancel', authenticateToken, async (req, res) => {
       return res.status(409).json({ error: { message: `Leave request is already ${record.status}.`, code: 'CONFLICT' } });
     }
 
-    const role = (req.user.role || '').toLowerCase();
-    const isStaffApprover = APPROVE_ROLES.includes(role);
+    // Staff path (any leave in own zone) is decided by the approve permission, not a role name;
+    // assertEmployeeInScope keeps it fail-closed for zone-scoped holders (incl. custom roles).
+    const isStaffApprover = hasPermission(req.user, 'leave_requests.approve');
     if (isStaffApprover) {
       const inScope = await assertEmployeeInScope(req.user, record.employee_id);
       if (!inScope) return res.status(403).json({ error: { message: 'You cannot cancel leave for an employee outside your zone.', code: 'FORBIDDEN' } });

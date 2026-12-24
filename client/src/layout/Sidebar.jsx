@@ -118,7 +118,7 @@ export const NAV = [
   { to: '/finance/report', label: 'Owner report', icon: BarChart3, roles: ['admin', 'head_of_cashiers', 'gudoomiye'], group: 'Finance' },
 
   // ---- Fleet ----
-  { to: '/fleet', end: true, label: 'Fleet Overview', icon: Gauge, roles: ['admin', 'cashier', 'collector', 'gudoomiye', 'zone_accountant'], group: 'Fleet' },
+  { to: '/fleet', end: true, label: 'Fleet Overview', icon: Gauge, permission: 'fleet.view', group: 'Fleet' },
   { to: '/trucks', label: 'Trucks', icon: Truck, group: 'Fleet' },
   { to: '/fleet/maintenance', label: 'Fleet Maintenance', icon: Truck, permission: 'fleet_maintenance.view', group: 'Fleet' },
   { to: '/fleet/fuel', label: 'Fuel Records', icon: Truck, permission: 'fleet_fuel.view', group: 'Fleet' },

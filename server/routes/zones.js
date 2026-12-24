@@ -1,6 +1,6 @@
 const express = require('express');
 const { pool, logAudit } = require('../db');
-const { authenticateToken, requireRole } = require('../middleware/auth');
+const { authenticateToken, requireRole, requirePermission } = require('../middleware/auth');
 
 const router = express.Router();
 
@@ -141,7 +141,8 @@ router.get('/:id', authenticateToken, async (req, res) => {
   }
 });
 
-// POST /api/v2/zones — admin only.
+// POST /api/v2/zones — admin only. Stays requireRole('admin') (role-semantic): creating a NEW district is a
+// company-wide act that no zone-scoped (custom) role can be confined to.
 router.post('/', authenticateToken, requireRole('admin'), async (req, res) => {
   const { errors, data } = validateZoneInput(req.body, { partial: false });
   if (errors.length) {
@@ -172,8 +173,9 @@ router.post('/', authenticateToken, requireRole('admin'), async (req, res) => {
   }
 });
 
-// PUT /api/v2/zones/:id — admin only.
-router.put('/:id', authenticateToken, requireRole('admin'), async (req, res) => {
+// PUT /api/v2/zones/:id — permission zones.manage (default admin only). A non-admin holder may only edit
+// its OWN district (fail closed when it has none).
+router.put('/:id', authenticateToken, requirePermission('zones.manage'), async (req, res) => {
   const id = parseStrictId(req.params.id);
   if (id === null) {
     return res.status(400).json({ error: { message: 'Invalid zone id.', code: 'VALIDATION' } });
@@ -189,6 +191,12 @@ router.put('/:id', authenticateToken, requireRole('admin'), async (req, res) => 
     const existing = await pool.query('SELECT * FROM zones WHERE id = $1', [id]);
     if (existing.rows.length === 0) {
       return res.status(404).json({ error: { message: 'Zone not found.', code: 'NOT_FOUND' } });
+    }
+    if ((req.user.role || '').toLowerCase() !== 'admin') {
+      const ownZoneId = await resolveCountsZoneId(req.user);
+      if (ownZoneId !== id) {
+        return res.status(403).json({ error: { message: 'You can only edit your own zone.', code: 'FORBIDDEN' } });
+      }
     }
     if (data.zone_code) {
       const dup = await pool.query('SELECT id FROM zones WHERE zone_code = $1 AND id != $2', [data.zone_code, id]);

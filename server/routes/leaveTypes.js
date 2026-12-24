@@ -7,6 +7,8 @@ const router = express.Router();
 // Phase 1 HR & Payroll — Spec §4. Reference catalog, ungated read
 // (matches Zones' own "no legitimate role excluded from viewing"
 // precedent), admin-only write. No accrual/entitlement engine.
+// The writes stay requireRole('admin') (role-semantic, not a permission key): the leave-type catalog is
+// one company-wide reference list with no zone, so a zone-scoped (custom) role must never edit it.
 
 router.get('/', authenticateToken, async (req, res) => {
   try {
